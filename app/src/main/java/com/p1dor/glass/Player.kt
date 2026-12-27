@@ -72,6 +72,8 @@ class Deck(ctx: Context, private val store: Store) {
     private var preload: Job? = null
     private var extend: Job? = null
     private var sleeper: Job? = null
+    private var heard = 0L
+    private var lastTick = 0L
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     init {
@@ -85,6 +87,7 @@ class Deck(ctx: Context, private val store: Store) {
                         playing = player.isPlaying
                         val i = player.currentMediaItem?.mediaId?.toIntOrNull() ?: return
                         val t = queue.getOrNull(i) ?: return
+                        if (current?.key != t.key) flush()
                         index = i; current = t
                         if (player.isPlaying) store.remember(t)
                         extendWave()
@@ -98,8 +101,16 @@ class Deck(ctx: Context, private val store: Store) {
         }, ContextCompat.getMainExecutor(ctx))
     }
 
+    private fun flush() {
+        current?.let { store.listened(it, heard) }
+        heard = 0
+    }
+
     fun tick() {
         val c = player ?: return
+        val now = android.os.SystemClock.elapsedRealtime()
+        if (c.isPlaying && lastTick > 0) heard += (now - lastTick).coerceAtMost(1000)
+        lastTick = now
         if (loading?.isActive == true || current == null) return
         position = c.currentPosition
         duration = c.duration.takeIf { it > 0 } ?: current?.durationMs ?: 0
@@ -120,6 +131,7 @@ class Deck(ctx: Context, private val store: Store) {
         val c = player ?: return
         val t = list.getOrNull(i) ?: return
         loading?.cancel(); preload?.cancel(); extend?.cancel()
+        flush()
         queue = list; index = i; current = t; wave = isWave; status = ""
         position = 0; duration = t.durationMs; playing = false
         c.pause(); c.clearMediaItems()

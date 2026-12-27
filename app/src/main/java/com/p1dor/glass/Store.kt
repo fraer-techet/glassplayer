@@ -15,6 +15,13 @@ class Store(ctx: Context) {
     var follows by mutableStateOf(p.getStringSet("follows", emptySet())!!.toSet()); private set
     var dislikes by mutableStateOf(p.getStringSet("dislikes", emptySet())!!.toSet()); private set
 
+    /** Файлы с телефона: тоже «мой вкус» (не сохраняются, читаются при запуске) */
+    var localTracks: List<Track> = emptyList()
+    var playlists by mutableStateOf(p.getStringSet("playlists", emptySet())!!.sorted().associateWith { read("pl:$it") }); private set
+    var totalMs by mutableLongStateOf(p.getLong("totalMs", 0)); private set
+    var scores by mutableStateOf(readMap("scores")); private set
+    var plays by mutableStateOf(readMap("plays")); private set
+
     var nick by mutableStateOf(p.getString("sc", "") ?: "")
     var blur by mutableFloatStateOf(p.getFloat("blur", 16f))
     var refraction by mutableFloatStateOf(p.getFloat("refraction", 1.4f))
@@ -30,6 +37,38 @@ class Store(ctx: Context) {
             .putFloat("tint", tint).putInt("bg", background).putBoolean("animate", animate)
             .putBoolean("colorArt", colorArt).putFloat("speed", speed).putInt("character", character).apply()
     }
+
+    fun addTo(name: String, t: Track) {
+        val list = (playlists[name].orEmpty().filter { it.key != t.key }) + t
+        playlists = playlists + (name to list)
+        p.edit().putStringSet("playlists", playlists.keys.toSet()).apply()
+        write("pl:$name", list)
+    }
+    fun removePlaylist(name: String) {
+        playlists = playlists - name
+        p.edit().putStringSet("playlists", playlists.keys.toSet()).remove("pl:$name").apply()
+    }
+
+    /** Дослушал: артист нравится. Быстро переключил: не очень */
+    fun listened(t: Track, ms: Long) {
+        if (ms < 3000) return
+        totalMs += ms
+        val full = ms > 60_000 || (t.durationMs > 0 && ms > t.durationMs / 2)
+        if (full) plays = plays + (t.artist to (plays[t.artist] ?: 0) + 1)
+        val delta = if (full) 1 else if (ms < 20_000) -1 else 0
+        scores = scores + (t.artist to ((scores[t.artist] ?: 0) + delta).coerceIn(-6, 20))
+        p.edit().putLong("totalMs", totalMs).putString("scores", JSONObject(scores as Map<*, *>).toString())
+            .putString("plays", JSONObject(plays as Map<*, *>).toString()).apply()
+    }
+
+    fun taste(artist: String) = (scores[artist] ?: 0) +
+        3 * likes.count { it.artist == artist } + 3 * reposts.count { it.artist == artist } +
+        (if (localTracks.any { it.artist == artist }) 2 else 0)
+
+    private fun readMap(name: String): Map<String, Int> = runCatching {
+        val o = JSONObject(p.getString(name, "{}")!!)
+        o.keys().asSequence().associateWith { o.getInt(it) }
+    }.getOrDefault(emptyMap())
 
     fun liked(t: Track) = likes.any { it.key == t.key }
     fun reposted(t: Track) = reposts.any { it.key == t.key }

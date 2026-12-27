@@ -17,7 +17,7 @@ git push -u origin main
 ## Обновление поверх прошлой сборки
 ```
 unzip -o ~/storage/downloads/glass-player.zip -d ~ && cd ~/glass
-git add -A && git commit -m v3 && git push
+git add -A && git commit -m v4 && git push
 ```
 Если APK не ставится из-за подписи, один раз удали старое приложение.
 
@@ -30,3 +30,5 @@ git add -A && git commit -m v3 && git push
 
 Лайки, репосты и подписки хранятся на телефоне и в SoundCloud не уходят.
 Стримы достаёт NewPipeExtractor (GPLv3): только для себя, в Google Play не выкладывать.
+
+Тексты: LRCLIB, запасной NetEase (неофициальный API), выбор вручную и сдвиг таймингов.

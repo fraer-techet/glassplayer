@@ -60,8 +60,13 @@ fun App() {
         granted = it[perms[0]] == true
     }
     LaunchedEffect(Unit) { ask.launch(perms) }
-    LaunchedEffect(granted) { if (granted) screen.local = withContext(Dispatchers.IO) { loadLocal(ctx) } }
-    LaunchedEffect(Unit) { while (true) { deck.tick(); delay(250) } }
+    LaunchedEffect(granted) {
+        if (granted) {
+            screen.local = withContext(Dispatchers.IO) { loadLocal(ctx) }
+            store.localTracks = screen.local
+        }
+    }
+    LaunchedEffect(Unit) { while (true) { deck.tick(); delay(150) } }
 
     val bgLayer = rememberGraphicsLayer()
     val sceneLayer = rememberGraphicsLayer()
