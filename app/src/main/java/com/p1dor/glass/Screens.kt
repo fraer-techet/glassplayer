@@ -292,6 +292,7 @@ fun Settings(s: Screen, store: Store, deck: Deck, back: () -> Unit) {
                 Chips(backgrounds, store.background) { store.background = it; store.save() }
                 Toggle("Живой фон", store.animate) { store.animate = it; store.save() }
                 Toggle("Цветные обложки", store.colorArt) { store.colorArt = it; store.save() }
+                Toggle("Биты в плеере", store.beat) { store.beat = it; store.save() }
             }
         }
         item {

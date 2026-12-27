@@ -17,7 +17,7 @@ git push -u origin main
 ## Обновление поверх прошлой сборки
 ```
 unzip -o ~/storage/downloads/glass-player.zip -d ~ && cd ~/glass
-git add -A && git commit -m v4 && git push
+git add -A && git commit -m v5 && git push
 ```
 Если APK не ставится из-за подписи, один раз удали старое приложение.
 

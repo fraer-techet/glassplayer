@@ -8,6 +8,11 @@ import android.provider.MediaStore
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import androidx.media3.common.*
+import androidx.media3.common.audio.AudioProcessor
+import androidx.media3.exoplayer.DefaultRenderersFactory
+import androidx.media3.exoplayer.audio.AudioSink
+import androidx.media3.exoplayer.audio.DefaultAudioSink
+import androidx.media3.exoplayer.audio.TeeAudioProcessor
 import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.session.*
 import kotlinx.coroutines.*
@@ -16,10 +21,26 @@ class PlayerService : MediaSessionService() {
     private var session: MediaSession? = null
     override fun onCreate() {
         super.onCreate()
-        val player = ExoPlayer.Builder(this)
+        // ответвляем копию звука в анализатор битов
+        val renderers = object : DefaultRenderersFactory(this) {
+            override fun buildAudioSink(context: Context, enableFloatOutput: Boolean, enableAudioTrackPlaybackParams: Boolean): AudioSink =
+                DefaultAudioSink.Builder(context)
+                    .setEnableFloatOutput(enableFloatOutput)
+                    .setEnableAudioTrackPlaybackParams(enableAudioTrackPlaybackParams)
+                    .setAudioProcessors(arrayOf<AudioProcessor>(TeeAudioProcessor(Beat)))
+                    .build()
+        }
+        val player = ExoPlayer.Builder(this, renderers)
+            .setWakeMode(C.WAKE_MODE_NETWORK)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(C.USAGE_MEDIA)
                 .setContentType(C.AUDIO_CONTENT_TYPE_MUSIC).build(), true)
             .setHandleAudioBecomingNoisy(true).build()
+        player.addListener(object : Player.Listener {
+            override fun onIsPlayingChanged(isPlaying: Boolean) = Beat.setPlaying(isPlaying)
+            override fun onPlaybackParametersChanged(playbackParameters: PlaybackParameters) {
+                Beat.speed = playbackParameters.speed
+            }
+        })
         session = MediaSession.Builder(this, player).build()
     }
     override fun onGetSession(info: MediaSession.ControllerInfo) = session
@@ -74,6 +95,7 @@ class Deck(ctx: Context, private val store: Store) {
     private var sleeper: Job? = null
     private var heard = 0L
     private var lastTick = 0L
+    private var failures = 0
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     init {
@@ -90,11 +112,14 @@ class Deck(ctx: Context, private val store: Store) {
                         if (current?.key != t.key) flush()
                         index = i; current = t
                         if (player.isPlaying) store.remember(t)
+                        if (player.isPlaying) { failures = 0; status = "" }
                         extendWave()
                         preloadNext()
+                        if (player.playbackState == Player.STATE_ENDED && preload?.isActive != true) advance()
                     }
                     override fun onPlayerError(error: PlaybackException) {
-                        status = "Не получилось воспроизвести. Нажми play ещё раз."
+                        status = "Трек не играет, переключаю…"
+                        skipBroken()
                     }
                 })
             }
@@ -131,10 +156,10 @@ class Deck(ctx: Context, private val store: Store) {
         val c = player ?: return
         val t = list.getOrNull(i) ?: return
         loading?.cancel(); preload?.cancel(); extend?.cancel()
+        c.pause(); c.clearMediaItems()
         flush()
         queue = list; index = i; current = t; wave = isWave; status = ""
         position = 0; duration = t.durationMs; playing = false
-        c.pause(); c.clearMediaItems()
         loading = scope.launch {
             try {
                 val item = resolve(i, t)
@@ -151,17 +176,22 @@ class Deck(ctx: Context, private val store: Store) {
                 throw e
             } catch (e: Exception) {
                 status = e.message ?: "Ошибка SoundCloud"
+                loading = null
+                skipBroken()
             }
         }
     }
 
     private fun extendWave() {
-        if (!wave || extend?.isActive == true || index < queue.size - 3) return
+        // волна подгружается заранее, обычный список продолжается похожими, когда дошёл до конца
+        val edge = if (wave) queue.size - 3 else queue.lastIndex
+        if (repeatOne || extend?.isActive == true || index < edge) return
         val seed = current ?: return
         extend = scope.launch {
             val more = buildWave(store, around = seed, exclude = queue.map { it.key }.toSet())
             queue = queue + more
             preloadNext()
+            if (player?.playbackState == Player.STATE_ENDED && preload?.isActive != true) advance()
         }
     }
 
@@ -180,6 +210,25 @@ class Deck(ctx: Context, private val store: Store) {
                 if (ended) { c.seekToNextMediaItem(); c.play() }
                 return@launch
             }
+            // ни один из следующих не загрузился: если уже тишина, прыгаем дальше
+            if (c.playbackState == Player.STATE_ENDED && from + 6 <= list.lastIndex) play(list, from + 6, wave)
+        }
+    }
+
+    private fun advance() {
+        val c = player ?: return
+        if (loading?.isActive == true) return
+        if (c.hasNextMediaItem()) { c.seekToNextMediaItem(); c.play() }
+        else if (index < queue.lastIndex) play(queue, index + 1, wave)
+    }
+
+    /** Нерабочий трек пропускаем, но не больше трёх подряд (вдруг просто нет сети) */
+    private fun skipBroken() {
+        if (++failures > 3 || index >= queue.lastIndex) return
+        val at = index
+        scope.launch {
+            delay(800)
+            if (index == at) play(queue, at + 1, wave)
         }
     }
 

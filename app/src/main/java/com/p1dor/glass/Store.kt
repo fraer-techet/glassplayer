@@ -29,13 +29,14 @@ class Store(ctx: Context) {
     var background by mutableIntStateOf(p.getInt("bg", 0))
     var animate by mutableStateOf(p.getBoolean("animate", true))
     var colorArt by mutableStateOf(p.getBoolean("colorArt", false))
+    var beat by mutableStateOf(p.getBoolean("beat", true))
     var speed by mutableFloatStateOf(p.getFloat("speed", 1f))
     var character by mutableIntStateOf(p.getInt("character", 1))
 
     fun save() {
         p.edit().putString("sc", nick).putFloat("blur", blur).putFloat("refraction", refraction)
             .putFloat("tint", tint).putInt("bg", background).putBoolean("animate", animate)
-            .putBoolean("colorArt", colorArt).putFloat("speed", speed).putInt("character", character).apply()
+            .putBoolean("colorArt", colorArt).putFloat("speed", speed).putInt("character", character).putBoolean("beat", beat).apply()
     }
 
     fun addTo(name: String, t: Track) {

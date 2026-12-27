@@ -3,6 +3,7 @@ package com.p1dor.glass
 import androidx.compose.animation.*
 import androidx.compose.animation.core.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.*
@@ -20,6 +21,7 @@ import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.scale
 import androidx.compose.ui.draw.shadow
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -38,6 +40,21 @@ fun NowPlaying(deck: Deck, store: Store, close: () -> Unit) {
     var panel by remember { mutableIntStateOf(0) } // 0 обложка, 1 текст, 2 очередь
     var more by remember { mutableStateOf(false) }
     val cover by animateFloatAsState(if (deck.playing) 1f else .84f, spring(.55f, 180f), label = "cover")
+    val pulse = remember { mutableFloatStateOf(0f) }
+    val phase = remember { mutableFloatStateOf(0f) }
+    LaunchedEffect(store.beat, deck.playing) {
+        var last = 0L
+        // после паузы значение плавно затухает, и цикл останавливается
+        while (store.beat && (deck.playing || pulse.floatValue > .005f)) withFrameNanos { now ->
+            val dt = if (last == 0L) .016f else ((now - last) / 1e9f).coerceAtMost(.05f)
+            last = now
+            val target = if (deck.playing) Beat.level() else 0f
+            val k = if (target > pulse.floatValue) 22f else 6f // быстрый удар, мягкий спад
+            pulse.floatValue += (target - pulse.floatValue) * (k * dt).coerceAtMost(1f)
+            phase.floatValue += dt * (1.2f + pulse.floatValue * 2f)
+        }
+        if (!store.beat) pulse.floatValue = 0f
+    }
 
     Box(Modifier.fillMaxSize().pointerInput(Unit) { detectTapGestures { } }) {
         // фон: размытая обложка этого трека
@@ -45,6 +62,7 @@ fun NowPlaying(deck: Deck, store: Store, close: () -> Unit) {
             Art(t.art, Modifier.fillMaxSize().scale(1.5f).blur(70.dp).alpha(.6f))
             Box(Modifier.fillMaxSize().background(Brush.verticalGradient(listOf(Color.Black.copy(.15f), Color.Black.copy(.7f)))))
         }
+        if (store.beat) BeatWaves(pulse, phase)
         CompositionLocalProvider(LocalBackdrop provides layer) {
             Column(Modifier.fillMaxSize().systemBarsPadding().padding(horizontal = 28.dp)) {
                 // ручка: тап или свайп вниз закрывает
@@ -69,7 +87,7 @@ fun NowPlaying(deck: Deck, store: Store, close: () -> Unit) {
                             var dx by remember { mutableFloatStateOf(0f) }
                             val x by animateFloatAsState(dx, label = "x")
                             Art(t.art, Modifier.fillMaxWidth().aspectRatio(1f, true)
-                                .graphicsLayer { translationX = x; rotationZ = x / 60f; scaleX = cover; scaleY = cover }
+                                .graphicsLayer { translationX = x; rotationZ = x / 60f; val s = cover * (1f + pulse.floatValue * .025f); scaleX = s; scaleY = s }
                                 .shadow(40.dp, RoundedCornerShape(30.dp))
                                 .clip(RoundedCornerShape(30.dp))
                                 .pointerInput(t.key) { detectTapGestures(onDoubleTap = { store.toggleLike(t) }) }
@@ -183,6 +201,33 @@ private fun SeekBar(deck: Deck) {
     ) {
         Box(Modifier.fillMaxWidth().height(h).clip(CircleShape).background(Color.White.copy(.2f))) {
             Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(Color.White))
+        }
+    }
+}
+
+/** Мягкое свечение и волны, которые приподнимаются на басу */
+@Composable
+private fun BeatWaves(pulse: FloatState, phase: FloatState) {
+    Canvas(Modifier.fillMaxSize()) {
+        val p = pulse.floatValue
+        val t = phase.floatValue
+        val center = Offset(size.width / 2, size.height * .36f)
+        val radius = size.width * (.72f + p * .18f)
+        drawCircle(Brush.radialGradient(listOf(Color.White.copy(.04f + p * .14f), Color.Transparent), center, radius), radius, center)
+        repeat(3) { n ->
+            val path = Path()
+            val base = size.height * (.66f + n * .035f)
+            var x = 0f
+            path.moveTo(0f, size.height)
+            while (x <= size.width + 16f) {
+                val u = x / size.width
+                val y = base - (8.dp.toPx() + p * 34.dp.toPx()) *
+                    kotlin.math.sin(u * (5f + n * 1.7f) + t * (1f + n * .35f) + n * 2f)
+                path.lineTo(x, y); x += 16f
+            }
+            path.lineTo(size.width, size.height)
+            path.close()
+            drawPath(path, Color.White.copy(.025f + p * .035f))
         }
     }
 }
