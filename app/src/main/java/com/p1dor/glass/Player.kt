@@ -32,8 +32,10 @@ class PlayerService : MediaSessionService() {
 
 data class Track(
     val title: String, val artist: String, val art: String? = null,
-    val uri: Uri? = null, val sc: String? = null, val durationMs: Long = 0
-)
+    val uri: Uri? = null, val sc: String? = null, val artistUrl: String? = null, val durationMs: Long = 0
+) {
+    val key: String get() = sc ?: uri.toString()
+}
 
 fun loadLocal(ctx: Context): List<Track> {
     val out = mutableListOf<Track>()
@@ -52,19 +54,24 @@ fun loadLocal(ctx: Context): List<Track> {
     return out
 }
 
-/** Один пульт на файлы и SoundCloud: всё играет один ExoPlayer */
-class Deck(ctx: Context) {
+/** Один пульт на всё: файлы, SoundCloud и бесконечная волна */
+class Deck(ctx: Context, private val store: Store) {
     var current by mutableStateOf<Track?>(null); private set
     var playing by mutableStateOf(false); private set
     var position by mutableLongStateOf(0L); private set
     var duration by mutableLongStateOf(0L); private set
     var status by mutableStateOf(""); private set
+    var queue by mutableStateOf<List<Track>>(emptyList()); private set
+    var index by mutableIntStateOf(0); private set
+    var wave by mutableStateOf(false); private set
+    var repeatOne by mutableStateOf(false); private set
+    var sleepMinutes by mutableIntStateOf(0); private set
 
     private var player: MediaController? = null
-    private var queue: List<Track> = emptyList()
-    private var index = 0
     private var loading: Job? = null
     private var preload: Job? = null
+    private var extend: Job? = null
+    private var sleeper: Job? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
     init {
@@ -79,7 +86,9 @@ class Deck(ctx: Context) {
                         val i = player.currentMediaItem?.mediaId?.toIntOrNull() ?: return
                         val t = queue.getOrNull(i) ?: return
                         index = i; current = t
-                        if (t.sc != null) preloadNext()
+                        if (player.isPlaying) store.remember(t)
+                        extendWave()
+                        preloadNext()
                     }
                     override fun onPlayerError(error: PlaybackException) {
                         status = "Не получилось воспроизвести. Нажми play ещё раз."
@@ -96,32 +105,35 @@ class Deck(ctx: Context) {
         duration = c.duration.takeIf { it > 0 } ?: current?.durationMs ?: 0
     }
 
-    private fun item(i: Int, t: Track, uri: Uri, hls: Boolean) = MediaItem.Builder()
-        .setMediaId(i.toString()).setUri(uri)
-        .setMimeType(if (hls) MimeTypes.APPLICATION_M3U8 else null)
-        .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist)
-            .setArtworkUri(t.art?.let(Uri::parse)).build())
-        .build()
+    private suspend fun resolve(i: Int, t: Track): MediaItem {
+        val (uri, hls) = if (t.sc != null) Sc.stream(t.sc).let { Uri.parse(it.first) to it.second }
+            else t.uri!! to false
+        return MediaItem.Builder()
+            .setMediaId(i.toString()).setUri(uri)
+            .setMimeType(if (hls) MimeTypes.APPLICATION_M3U8 else null)
+            .setMediaMetadata(MediaMetadata.Builder().setTitle(t.title).setArtist(t.artist)
+                .setArtworkUri(t.art?.let(Uri::parse)).build())
+            .build()
+    }
 
-    fun play(list: List<Track>, i: Int) {
+    fun play(list: List<Track>, i: Int, isWave: Boolean = false) {
         val c = player ?: return
         val t = list.getOrNull(i) ?: return
-        loading?.cancel(); preload?.cancel()
-        queue = list; index = i; current = t; status = ""
-        position = 0; duration = t.durationMs
-        if (t.sc == null) {
-            c.setMediaItems(list.mapIndexed { n, x -> item(n, x, x.uri!!, false) }, i, 0)
-            c.prepare(); c.play()
-            return
-        }
-        c.pause(); c.clearMediaItems(); playing = false
+        loading?.cancel(); preload?.cancel(); extend?.cancel()
+        queue = list; index = i; current = t; wave = isWave; status = ""
+        position = 0; duration = t.durationMs; playing = false
+        c.pause(); c.clearMediaItems()
         loading = scope.launch {
             try {
-                val (url, hls) = Sc.stream(t.sc)
-                c.setMediaItem(item(i, t, Uri.parse(url), hls))
+                val item = resolve(i, t)
+                c.setMediaItem(item)
+                c.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+                c.setPlaybackSpeed(store.speed)
                 c.prepare(); c.play()
                 loading = null
                 playing = true
+                store.remember(t)
+                extendWave()
                 preloadNext()
             } catch (e: CancellationException) {
                 throw e
@@ -131,22 +143,28 @@ class Deck(ctx: Context) {
         }
     }
 
-    /** Заранее кладём следующий трек в очередь: тогда он переключается сам и из шторки */
+    private fun extendWave() {
+        if (!wave || extend?.isActive == true || index < queue.size - 3) return
+        val seed = current ?: return
+        extend = scope.launch {
+            val more = buildWave(store, around = seed, exclude = queue.map { it.key }.toSet())
+            queue = queue + more
+            preloadNext()
+        }
+    }
+
     private fun preloadNext() {
         val c = player ?: return
         val from = index
         if (preload?.isActive == true || c.mediaItemCount == 0 || c.hasNextMediaItem()) return
         val list = queue
         preload = scope.launch {
-            // недоступные треки пропускаем, но не бесконечно
             for (n in from + 1..minOf(from + 5, list.lastIndex)) {
-                val t = list[n]
-                val link = t.sc ?: return@launch
-                val found = try { Sc.stream(link) }
+                val item = try { resolve(n, list[n]) }
                     catch (e: CancellationException) { throw e }
                     catch (e: Exception) { continue }
                 val ended = c.playbackState == Player.STATE_ENDED
-                c.addMediaItem(item(n, t, Uri.parse(found.first), found.second))
+                c.addMediaItem(item)
                 if (ended) { c.seekToNextMediaItem(); c.play() }
                 return@launch
             }
@@ -156,18 +174,32 @@ class Deck(ctx: Context) {
     fun toggle() {
         val c = player ?: return
         when {
-            c.playerError != null || c.mediaItemCount == 0 -> play(queue, index)
+            c.playerError != null || c.mediaItemCount == 0 -> play(queue, index, wave)
             c.isPlaying -> c.pause()
             else -> c.play()
         }
     }
     fun next() {
         val c = player ?: return
-        if (loading?.isActive != true && c.hasNextMediaItem()) c.seekToNextMediaItem() else play(queue, index + 1)
+        if (loading?.isActive != true && c.hasNextMediaItem()) c.seekToNextMediaItem() else play(queue, index + 1, wave)
     }
     fun prev() {
         val c = player ?: return
-        if (c.currentPosition > 3000 || index == 0) c.seekTo(0) else play(queue, index - 1)
+        if (c.currentPosition > 3000 || index == 0) c.seekTo(0) else play(queue, index - 1, wave)
     }
     fun seek(ms: Long) { position = ms; player?.seekTo(ms) }
+    fun toggleRepeat() {
+        repeatOne = !repeatOne
+        player?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
+    }
+    fun applySpeed() { player?.setPlaybackSpeed(store.speed) }
+    fun cycleSleep() {
+        sleepMinutes = when (sleepMinutes) { 0 -> 15; 15 -> 30; 30 -> 60; else -> 0 }
+        sleeper?.cancel()
+        val m = sleepMinutes
+        if (m > 0) sleeper = scope.launch {
+            delay(m * 60_000L)
+            player?.pause(); sleepMinutes = 0
+        }
+    }
 }

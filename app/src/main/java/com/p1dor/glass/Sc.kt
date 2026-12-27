@@ -44,7 +44,7 @@ object Sc {
     private fun convert(items: List<InfoItem>) = items.filterIsInstance<StreamInfoItem>().map {
         Track(
             it.name, it.uploaderName ?: "SoundCloud",
-            it.thumbnails.lastOrNull()?.url, sc = it.url, durationMs = it.duration.coerceAtLeast(0) * 1000
+            it.thumbnails.lastOrNull()?.url, sc = it.url, artistUrl = it.uploaderUrl, durationMs = it.duration.coerceAtLeast(0) * 1000
         )
     }
 
@@ -79,7 +79,7 @@ object Sc {
                 it.size == 2 && it[1] !in listOf("likes", "tracks")
             } -> {
                 val s = StreamInfo.getInfo(service, link)
-                Feed(listOf(Track(s.name, s.uploaderName, s.thumbnails.lastOrNull()?.url, sc = link, durationMs = s.duration * 1000)))
+                Feed(listOf(Track(s.name, s.uploaderName, s.thumbnails.lastOrNull()?.url, sc = link, artistUrl = s.uploaderUrl, durationMs = s.duration * 1000)))
             }
             else -> {
                 val profile = link?.removeSuffix("/likes")?.removeSuffix("/tracks")
@@ -93,6 +93,11 @@ object Sc {
                 }
             }
         }
+    }
+
+    /** Похожие треки от самого SoundCloud */
+    suspend fun related(url: String): List<Track> = withContext(Dispatchers.IO) {
+        convert(StreamInfo.getInfo(service, url).relatedItems)
     }
 
     /** Прямая ссылка на аудио + признак HLS. Ссылки живут недолго, поэтому берём перед игрой. */
