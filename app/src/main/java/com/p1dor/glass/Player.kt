@@ -254,10 +254,30 @@ class Deck(ctx: Context, private val store: Store) {
         player?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
     fun applySpeed() { player?.setPlaybackSpeed(store.speed) }
-    fun cycleSleep() {
-        sleepMinutes = when (sleepMinutes) { 0 -> 15; 15 -> 30; 30 -> 60; else -> 0 }
+    /** Волна от конкретного трека: сначала он, потом похожие */
+    fun startStation(t: Track) {
+        if (current?.key != t.key) play(listOf(t), 0, true)
+        else {
+            wave = true
+            queue = queue.take(index + 1)
+            player?.let { c -> if (c.mediaItemCount > c.currentMediaItemIndex + 1) c.removeMediaItems(c.currentMediaItemIndex + 1, c.mediaItemCount) }
+            preload?.cancel(); extend?.cancel(); extend = null
+            extendWave()
+        }
+    }
+
+    fun playNext(t: Track) {
+        val c = player ?: return
+        if (current == null) { play(listOf(t), 0); return }
+        preload?.cancel(); preload = null
+        queue = queue.take(index + 1) + t + queue.drop(index + 1)
+        if (c.mediaItemCount > c.currentMediaItemIndex + 1) c.removeMediaItems(c.currentMediaItemIndex + 1, c.mediaItemCount)
+        preloadNext()
+    }
+
+    fun sleep(m: Int) {
+        sleepMinutes = m
         sleeper?.cancel()
-        val m = sleepMinutes
         if (m > 0) sleeper = scope.launch {
             delay(m * 60_000L)
             player?.pause(); sleepMinutes = 0

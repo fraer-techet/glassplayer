@@ -17,8 +17,9 @@ import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.draw.scale
+import androidx.compose.ui.draw.shadow
 import androidx.compose.ui.graphics.*
+import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.TextStyle
 import androidx.compose.ui.text.font.FontWeight
@@ -29,71 +30,167 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.launch
 
-/** Состояние сети живёт здесь, чтобы не пропадать при переключении вкладок */
 class Screen {
     var feed by mutableStateOf<List<Post>>(emptyList())
     var feedLoading by mutableStateOf(false)
     var waveLoading by mutableStateOf(false)
-    var genre by mutableIntStateOf(0)
     var query by mutableStateOf("")
     var results by mutableStateOf(Feed(emptyList()))
     var searchStatus by mutableStateOf("")
     var mode by mutableStateOf(Mode.SEARCH)
-    var library by mutableIntStateOf(0)
-    var playlist by mutableStateOf<String?>(null)
     var local by mutableStateOf<List<Track>>(emptyList())
     var profile by mutableStateOf(Feed(emptyList()))
     var profileStatus by mutableStateOf("")
     var job: Job? = null
 }
 
-private val pad = PaddingValues(start = 16.dp, end = 16.dp, top = 12.dp, bottom = 200.dp)
+private val pad = PaddingValues(start = 20.dp, end = 20.dp, top = 12.dp, bottom = 210.dp)
 
 @Composable
-private fun Title(text: String, action: (@Composable () -> Unit)? = null) {
-    Row(Modifier.fillMaxWidth().padding(top = 8.dp, bottom = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Text(text, Modifier.weight(1f), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Black, letterSpacing = (-1).sp)
-        action?.invoke()
+private fun PageTitle(text: String, back: (() -> Unit)? = null, action: (@Composable () -> Unit)? = null) {
+    Column(Modifier.fillMaxWidth().padding(top = 6.dp, bottom = 10.dp)) {
+        if (back != null) GlassButton(Icons.Rounded.ChevronLeft, 44.dp, "Назад", onClick = back)
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Text(text, Modifier.weight(1f), color = Color.White, fontSize = 34.sp, fontWeight = FontWeight.Bold, letterSpacing = (-.5).sp)
+            action?.invoke()
+        }
     }
 }
 
-private val genres = listOf("Мой вкус" to null, "Фонк" to "phonk", "Рэп" to "rap", "Электроника" to "electronic",
-    "Лоуфай" to "lofi", "Рок" to "rock", "Поп" to "pop")
+@Composable
+private fun Section(text: String) = Label(text, 22, weight = FontWeight.Bold, modifier = Modifier.padding(top = 22.dp, bottom = 10.dp))
+
+@Composable
+@OptIn(ExperimentalFoundationApi::class)
+fun TrackRow(t: Track, store: Store, deck: Deck, onClick: () -> Unit) {
+    val active = deck.current?.key == t.key
+    val menu = LocalMenu.current
+    val ctx = LocalContext.current
+    Column {
+        Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
+            .combinedClickable(onClick = onClick, onLongClick = {
+                menu.open(androidx.compose.ui.geometry.Offset(600f, 700f), trackEntries(t, store, deck, menu) { share(ctx, t) })
+            }).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
+            Box(Modifier.size(50.dp).clip(RoundedCornerShape(7.dp)), Alignment.Center) {
+                Art(t.art, Modifier.fillMaxSize())
+                if (active) Box(Modifier.fillMaxSize().background(Color.Black.copy(.5f)), Alignment.Center) {
+                    Icon(Icons.Rounded.GraphicEq, "Играет", tint = Color.White)
+                }
+            }
+            Column(Modifier.padding(horizontal = 12.dp).weight(1f)) {
+                Label(t.title, 16, if (active) LocalAccent.current else Color.White, FontWeight.Medium)
+                Label(t.artist, 14, Dim)
+            }
+            if (store.liked(t)) Icon(Icons.Rounded.Star, "В любимых", Modifier.size(14.dp), LocalAccent.current)
+            TrackMenu(t, store, deck)
+        }
+        Box(Modifier.padding(start = 62.dp).fillMaxWidth().height(.5.dp).background(Color.White.copy(.13f)))
+    }
+}
+
+@Composable
+private fun Shelf(list: List<Track>, store: Store, deck: Deck, size: Dp = 156.dp) {
+    val menu = LocalMenu.current
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+        itemsIndexed(list) { i, t ->
+            Column(Modifier.width(size).squish { deck.play(list, i) }) {
+                Art(t.art, Modifier.size(size).clip(RoundedCornerShape(12.dp)))
+                Label(t.title, 14, modifier = Modifier.padding(top = 6.dp))
+                Label(t.artist, 14, Dim)
+            }
+        }
+    }
+}
+
+/** Высокая карточка из подборки «Лучшее для тебя» */
+@Composable
+private fun PickCard(caption: String, title: String, art: String?, click: () -> Unit) {
+    Column(Modifier.width(250.dp)) {
+        Label(caption, 13, Dim)
+        Box(Modifier.padding(top = 6.dp).size(250.dp, 320.dp).squish(click).clip(RoundedCornerShape(18.dp))) {
+            Art(art, Modifier.fillMaxSize())
+            Box(Modifier.align(Alignment.BottomCenter).fillMaxWidth().height(110.dp)
+                .background(Brush.verticalGradient(listOf(Color.Transparent, Color.Black.copy(.85f)))))
+            Text(title, Modifier.align(Alignment.BottomStart).padding(16.dp), color = Color.White, fontSize = 20.sp,
+                fontWeight = FontWeight.Bold, maxLines = 2)
+        }
+    }
+}
+
+private fun startWave(s: Screen, store: Store, deck: Deck, scope: kotlinx.coroutines.CoroutineScope, genre: String?) {
+    if (s.waveLoading) return
+    s.waveLoading = true
+    scope.launch {
+        try {
+            val list = buildWave(store, genre)
+            if (list.isNotEmpty()) deck.play(list, 0, true)
+        } finally { s.waveLoading = false }
+    }
+}
 
 @Composable
 fun Home(s: Screen, store: Store, deck: Deck, settings: () -> Unit) {
     val scope = rememberCoroutineScope()
-    fun start() {
-        if (s.waveLoading) return
-        s.waveLoading = true
-        scope.launch {
-            try {
-                val list = buildWave(store, genres[s.genre].second)
-                if (list.isNotEmpty()) deck.play(list, 0, true)
-            } finally { s.waveLoading = false }
-        }
-    }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Title("Glass") { GlassButton(Icons.Rounded.Settings, 48.dp, "Настройки", onClick = settings) } }
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+        item { PageTitle("Главная") { GlassButton(Icons.Rounded.Person, 40.dp, "Настройки", tint = LocalAccent.current, onClick = settings) } }
         item {
             WaveHero(deck.wave && deck.playing, s.waveLoading,
                 if (deck.wave) deck.current?.let { "${it.artist}: ${it.title}" } else null
-            ) { if (deck.wave) deck.toggle() else start() }
+            ) { if (deck.wave) deck.toggle() else startWave(s, store, deck, scope, null) }
         }
-        item { Chips(genres.map { it.first }, s.genre) { s.genre = it; start() } }
-        item { Chips(characters, store.character) { store.character = it; store.save() } }
-        if (store.history.isNotEmpty()) {
-            item { Label("Недавно слушал", 20, weight = FontWeight.Bold, modifier = Modifier.padding(top = 10.dp)) }
-            item {
-                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    itemsIndexed(store.history.take(20)) { i, t ->
-                        Column(Modifier.width(132.dp).squish { deck.play(store.history, i) }) {
-                            Art(t.art, Modifier.size(132.dp).clip(RoundedCornerShape(26.dp)))
-                            Label(t.title, 14, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 6.dp))
-                            Label(t.artist, 12, Dim)
-                        }
-                    }
+        item { Section("Лучшее для тебя") }
+        item {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                if (store.likes.isNotEmpty()) item { PickCard("Собрано для тебя", "Микс из любимого", store.likes.first().art) { deck.play(store.likes.shuffled(), 0) } }
+                items(store.history.distinctBy { it.artist }.take(5)) { t ->
+                    PickCard("Потому что слушаешь", "Похожее на ${t.artist}", t.art) { deck.startStation(t) }
                 }
+                if (store.likes.isEmpty() && store.history.isEmpty()) item {
+                    PickCard("Начни отсюда", "Включи волну и отмечай, что нравится", null) { startWave(s, store, deck, scope, null) }
+                }
+            }
+        }
+        if (store.history.isNotEmpty()) {
+            item { Section("Недавно прослушанные") }
+            item { Shelf(store.history.take(20), store, deck) }
+        }
+        if (s.local.isNotEmpty()) {
+            item { Section("Недавно добавленные на телефон") }
+            item { Shelf(s.local.take(20), store, deck) }
+        }
+    }
+}
+
+private val stations = listOf(
+    Triple("Фонк", "phonk", Color(0xFF7B2FF7)), Triple("Рэп", "rap", Color(0xFFE8590C)),
+    Triple("Электроника", "electronic", Color(0xFF0C8CE9)), Triple("Лоуфай", "lofi", Color(0xFF2B8A6E)),
+    Triple("Рок", "rock", Color(0xFFC92A2A)), Triple("Поп", "pop", Color(0xFFD6336C))
+)
+
+@Composable
+private fun Tile(name: String, color: Color, modifier: Modifier, click: () -> Unit) {
+    Box(modifier.height(104.dp).squish(click).clip(RoundedCornerShape(16.dp))
+        .background(Brush.linearGradient(listOf(color, color.copy(.45f))))) {
+        Box(Modifier.align(Alignment.TopEnd).offset(18.dp, (-18).dp).size(78.dp).liquidGlass(39.dp, .4f))
+        Label(name, 18, weight = FontWeight.Bold, modifier = Modifier.align(Alignment.BottomStart).padding(12.dp))
+    }
+}
+
+@Composable
+fun Radio(s: Screen, store: Store, deck: Deck) {
+    val scope = rememberCoroutineScope()
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+        item { PageTitle("Радио") }
+        item {
+            WaveHero(deck.wave && deck.playing, s.waveLoading,
+                if (deck.wave) deck.current?.let { "${it.artist}: ${it.title}" } else null
+            ) { if (deck.wave) deck.toggle() else startWave(s, store, deck, scope, null) }
+        }
+        item { Box(Modifier.padding(top = 14.dp)) { Segmented(characters, store.character) { store.character = it; store.save() } } }
+        item { Section("Станции") }
+        items(stations.chunked(2)) { pair ->
+            Row(Modifier.padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
+                pair.forEach { (name, q, color) -> Tile(name, color, Modifier.weight(1f)) { startWave(s, store, deck, scope, q) } }
             }
         }
     }
@@ -102,7 +199,6 @@ fun Home(s: Screen, store: Store, deck: Deck, settings: () -> Unit) {
 @Composable
 fun FeedScreen(s: Screen, store: Store, deck: Deck) {
     val scope = rememberCoroutineScope()
-    val ctx = LocalContext.current
     fun load() {
         if (s.feedLoading) return
         s.feedLoading = true
@@ -110,57 +206,42 @@ fun FeedScreen(s: Screen, store: Store, deck: Deck) {
     }
     LaunchedEffect(Unit) { if (s.feed.isEmpty()) load() }
     val tracks = s.feed.map { it.track }
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad, verticalArrangement = Arrangement.spacedBy(16.dp)) {
-        item { Title("Лента") { GlassButton(Icons.Rounded.Refresh, 48.dp, "Обновить") { load() } } }
-        if (s.feedLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth(), Color.White, Color.White.copy(.15f)) }
-        if (!s.feedLoading && s.feed.isEmpty()) item { Text("Лента не загрузилась. Проверь интернет и нажми «Обновить».", color = Dim) }
-        itemsIndexed(s.feed) { i, post ->
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+        item { PageTitle("Новое") { GlassButton(Icons.Rounded.Refresh, 40.dp, "Обновить") { load() } } }
+        if (s.feedLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth(), LocalAccentColor(), Color.White.copy(.15f)) }
+        if (!s.feedLoading && s.feed.isEmpty()) item { Text("Не загрузилось. Проверь интернет и нажми обновить.", color = Dim) }
+        itemsIndexed(s.feed.take(6)) { i, post ->
             val t = post.track
-            Column(Modifier.fillMaxWidth().frost(32.dp).padding(14.dp)) {
-                Label(post.reason, 13, Dim)
-                Row(Modifier.padding(vertical = 6.dp), verticalAlignment = Alignment.CenterVertically) {
-                    Label(t.artist, 17, weight = FontWeight.Bold, modifier = Modifier.weight(1f))
-                    t.artistUrl?.let { url ->
-                        val on = url in store.follows
-                        Icon(if (on) Icons.Rounded.HowToReg else Icons.Rounded.PersonAdd, if (on) "Отписаться" else "Подписаться",
-                            Modifier.clip(CircleShape).clickable { store.toggleFollow(url) }.padding(6.dp), Color.White)
-                    }
-                }
-                Box(Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(24.dp)).clickable { deck.play(tracks, i) }, Alignment.Center) {
+            Column(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
+                Label(post.reason, 12, Dim, FontWeight.Bold)
+                Label(t.title, 20)
+                Label(t.artist, 20, Dim)
+                Box(Modifier.padding(top = 8.dp).fillMaxWidth().aspectRatio(1.35f).clip(RoundedCornerShape(16.dp)).clickable { deck.play(tracks, i) }) {
                     Art(t.art, Modifier.fillMaxSize())
-                    Box(Modifier.size(68.dp).clip(CircleShape).background(Color.Black.copy(.45f)), Alignment.Center) {
-                        Icon(if (deck.current?.key == t.key && deck.playing) Icons.Rounded.GraphicEq else Icons.Rounded.PlayArrow, "Играть", Modifier.size(36.dp), Color.White)
-                    }
-                }
-                Label(t.title, 16, weight = FontWeight.SemiBold, modifier = Modifier.padding(top = 10.dp))
-                Row(Modifier.fillMaxWidth().padding(top = 8.dp), Arrangement.SpaceAround) {
-                    Action(if (store.liked(t)) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder, "Лайк", store.liked(t)) { store.toggleLike(t) }
-                    Action(Icons.Rounded.Repeat, "Репост", store.reposted(t)) { store.toggleRepost(t) }
-                    Action(Icons.Rounded.Share, "Отправить", false) { share(ctx, t) }
+                    Box(Modifier.align(Alignment.BottomEnd).padding(12.dp)) { TrackMenu(t, store, deck, glass = true) }
                 }
             }
         }
+        if (s.feed.size > 6) item { Section("Ещё для тебя") }
+        itemsIndexed(s.feed.drop(6)) { i, post -> TrackRow(post.track, store, deck) { deck.play(tracks, i + 6) } }
     }
 }
 
 @Composable
-fun Action(icon: androidx.compose.ui.graphics.vector.ImageVector, name: String, on: Boolean, click: () -> Unit) {
-    Row(Modifier.clip(CircleShape).background(Color.White.copy(if (on) .9f else 0f)).clickable(onClick = click)
-        .padding(horizontal = 12.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically) {
-        Icon(icon, null, Modifier.size(20.dp), if (on) Color.Black else Color.White)
-        Spacer(Modifier.width(6.dp))
-        Label(name, 13, if (on) Color.Black else Color.White, FontWeight.SemiBold)
-    }
-}
+private fun LocalAccentColor() = LocalAccent.current
 
 @Composable
 private fun Field(value: String, hint: String, change: (String) -> Unit, go: () -> Unit) {
-    Box(Modifier.fillMaxWidth().height(54.dp).liquidGlass(27.dp).padding(horizontal = 22.dp), Alignment.CenterStart) {
-        if (value.isEmpty()) Label(hint, color = Dim)
-        BasicTextField(value, change, Modifier.fillMaxWidth(), singleLine = true,
-            textStyle = TextStyle(Color.White, 16.sp), cursorBrush = SolidColor(Color.White),
-            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
-            keyboardActions = KeyboardActions(onSearch = { go() }))
+    Row(Modifier.fillMaxWidth().height(50.dp).liquidGlass(25.dp).padding(horizontal = 16.dp), verticalAlignment = Alignment.CenterVertically) {
+        Icon(Icons.Rounded.Search, null, tint = Dim)
+        Box(Modifier.padding(start = 10.dp).weight(1f)) {
+            if (value.isEmpty()) Label(hint, color = Dim)
+            BasicTextField(value, change, Modifier.fillMaxWidth(), singleLine = true,
+                textStyle = TextStyle(Color.White, 16.sp), cursorBrush = SolidColor(LocalAccent.current),
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                keyboardActions = KeyboardActions(onSearch = { go() }))
+        }
+        if (value.isNotEmpty()) Icon(Icons.Rounded.Cancel, "Очистить", Modifier.clickable { change("") }, Dim)
     }
 }
 
@@ -183,10 +264,15 @@ fun SearchScreen(s: Screen, store: Store, deck: Deck) {
         }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
-        item { Title("Поиск") }
-        item { Field(s.query, "Трек, артист или ссылка", { s.query = it }) { run() } }
-        item { Box(Modifier.padding(vertical = 10.dp)) { Chips(listOf("Треки", "Треки профиля"), if (s.mode == Mode.SEARCH) 0 else 1) { s.mode = if (it == 0) Mode.SEARCH else Mode.TRACKS; run() } } }
-        if (s.searchStatus.isNotEmpty()) item { Text(s.searchStatus, color = Dim, modifier = Modifier.padding(12.dp)) }
+        item { PageTitle("Поиск") }
+        item { Field(s.query, "Артисты, треки, ссылки", { s.query = it; if (it.isEmpty()) s.results = Feed(emptyList()) }) { run() } }
+        item { Box(Modifier.padding(vertical = 12.dp)) { Segmented(listOf("Треки", "Профиль по нику"), if (s.mode == Mode.SEARCH) 0 else 1) { s.mode = if (it == 0) Mode.SEARCH else Mode.TRACKS; run() } } }
+        if (s.searchStatus.isNotEmpty()) item { Text(s.searchStatus, color = Dim, modifier = Modifier.padding(8.dp)) }
+        if (s.results.tracks.isEmpty()) items(stations.chunked(2)) { pair ->
+            Row(Modifier.padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
+                pair.forEach { (name, q, color) -> Tile(name, color, Modifier.weight(1f)) { s.query = q; s.mode = Mode.SEARCH; run() } }
+            }
+        }
         itemsIndexed(s.results.tracks) { i, t -> TrackRow(t, store, deck) { deck.play(s.results.tracks, i) } }
         if (s.results.more != null) item { More { run(true) } }
     }
@@ -195,15 +281,56 @@ fun SearchScreen(s: Screen, store: Store, deck: Deck) {
 @Composable
 private fun More(click: () -> Unit) {
     Box(Modifier.fillMaxWidth().clip(CircleShape).clickable(onClick = click).padding(16.dp), Alignment.Center) {
-        Label("Показать ещё", weight = FontWeight.SemiBold)
+        Label("Показать ещё", 16, LocalAccent.current, FontWeight.SemiBold)
     }
 }
 
 @Composable
-fun Library(s: Screen, store: Store, deck: Deck) {
+private fun NavRow(icon: ImageVector, name: String, click: () -> Unit) {
+    Column(Modifier.clickable(onClick = click)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 13.dp), verticalAlignment = Alignment.CenterVertically) {
+            Icon(icon, null, Modifier.size(26.dp), LocalAccent.current)
+            Label(name, 20, modifier = Modifier.padding(start = 14.dp).weight(1f))
+            Icon(Icons.Rounded.ChevronRight, null, tint = Dim)
+        }
+        Box(Modifier.padding(start = 40.dp).fillMaxWidth().height(.5.dp).background(Color.White.copy(.13f)))
+    }
+}
+
+@Composable
+fun Library(s: Screen, store: Store, deck: Deck, open: (String) -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+        item { PageTitle("Медиатека") }
+        item { NavRow(Icons.Rounded.QueueMusic, "Плейлисты") { open("playlists") } }
+        item { NavRow(Icons.Rounded.Star, "Любимые") { open("likes") } }
+        item { NavRow(Icons.Rounded.Cloud, "SoundCloud") { open("sc") } }
+        item { NavRow(Icons.Rounded.Repeat, "Репосты") { open("reposts") } }
+        item { NavRow(Icons.Rounded.PhoneAndroid, "На телефоне") { open("local") } }
+        item { NavRow(Icons.Rounded.History, "История") { open("history") } }
+        item { NavRow(Icons.Rounded.BarChart, "Итоги") { open("stats") } }
+        val recent = (store.likes.take(10) + s.local.take(10)).distinctBy { it.key }
+        if (recent.isNotEmpty()) item { Section("Недавно добавленные") }
+        items(recent.chunked(2)) { pair ->
+            Row(Modifier.padding(bottom = 16.dp), Arrangement.spacedBy(14.dp)) {
+                pair.forEach { t ->
+                    Column(Modifier.weight(1f).squish { deck.play(recent, recent.indexOf(t)) }) {
+                        Art(t.art, Modifier.fillMaxWidth().aspectRatio(1f).clip(RoundedCornerShape(10.dp)))
+                        Label(t.title, 14, modifier = Modifier.padding(top = 6.dp))
+                        Label(t.artist, 14, Dim)
+                    }
+                }
+                if (pair.size == 1) Spacer(Modifier.weight(1f))
+            }
+        }
+    }
+}
+
+/** Страница внутри медиатеки: шапка как у альбома, «Слушать» и «Перемешать», список */
+@Composable
+fun Collection(page: String, s: Screen, store: Store, deck: Deck, back: () -> Unit, open: (String) -> Unit) {
     val scope = rememberCoroutineScope()
     fun loadProfile() {
-        if (store.nick.isBlank()) { s.profileStatus = "Впиши свой ник SoundCloud в настройках."; return }
+        if (store.nick.isBlank()) { s.profileStatus = "Впиши ник SoundCloud в настройках."; return }
         s.profileStatus = "Загружаю…"
         scope.launch {
             try {
@@ -216,151 +343,177 @@ fun Library(s: Screen, store: Store, deck: Deck) {
     fun more() {
         val next = s.profile.more ?: return
         scope.launch {
-            try { val page = next(); s.profile = Feed(s.profile.tracks + page.tracks, page.more) }
+            try { val p = next(); s.profile = Feed(s.profile.tracks + p.tracks, p.more) }
             catch (e: CancellationException) { throw e }
             catch (e: Exception) { s.profileStatus = "Не догрузилось: ${e.message}" }
         }
     }
-    LaunchedEffect(s.library) { if (s.library == 1 && s.profile.tracks.isEmpty()) loadProfile() }
-    val list = when (s.library) {
-        0 -> store.likes; 1 -> s.profile.tracks; 2 -> store.reposts; 3 -> s.local; 4 -> store.history
-        5 -> store.playlists[s.playlist].orEmpty(); else -> emptyList()
+    LaunchedEffect(page) { if (page == "sc" && s.profile.tracks.isEmpty()) loadProfile() }
+    val playlist = if (page.startsWith("pl:")) page.removePrefix("pl:") else null
+    val title = playlist ?: when (page) {
+        "likes" -> "Любимые"; "sc" -> "SoundCloud"; "reposts" -> "Репосты"; "local" -> "На телефоне"
+        "history" -> "История"; "stats" -> "Итоги"; else -> "Плейлисты"
+    }
+    val list = if (playlist != null) store.playlists[playlist].orEmpty() else when (page) {
+        "likes" -> store.likes; "sc" -> s.profile.tracks; "reposts" -> store.reposts
+        "local" -> s.local; "history" -> store.history; else -> emptyList()
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
-        item { Title("Коллекция") { if (list.isNotEmpty()) GlassButton(Icons.Rounded.Shuffle, 48.dp, "Перемешать") { deck.play(list.shuffled(), 0) } } }
-        item { Box(Modifier.padding(bottom = 10.dp)) { Chips(listOf("Лайки", "SoundCloud", "Репосты", "На телефоне", "История", "Плейлисты", "Итоги"), s.library) { s.library = it; s.playlist = null } } }
-        if (s.library == 5) {
-            item { Chips(store.playlists.keys.toList(), store.playlists.keys.indexOf(s.playlist)) { s.playlist = store.playlists.keys.toList()[it] } }
-            if (store.playlists.isEmpty()) item { Text("Создай плейлист в плеере: кнопка «Ещё».", color = Dim, modifier = Modifier.padding(16.dp)) }
-            s.playlist?.let { name ->
-                item { Box(Modifier.padding(vertical = 8.dp)) { Action(Icons.Rounded.Delete, "Удалить плейлист", false) { store.removePlaylist(name); s.playlist = null } } }
+        item {
+            PageTitle(title, back) {
+                if (playlist != null) MenuButton(glass = true) {
+                    listOf(Entry(Icons.Rounded.Delete, "Удалить плейлист", true) { store.removePlaylist(playlist); back() })
+                }
             }
         }
-        if (s.library == 6) item { Stats(store) }
-        if (s.library == 1 && s.profileStatus.isNotEmpty()) item { Text(s.profileStatus, color = Dim, modifier = Modifier.padding(12.dp)) }
-        if (list.isEmpty() && s.library !in listOf(1, 5, 6)) item {
-            Text(if (s.library == 3) "Музыки на телефоне не видно. Проверь доступ в настройках Android." else "Пока пусто. Жми сердечко или репост на треках.",
-                color = Dim, textAlign = TextAlign.Center, modifier = Modifier.fillMaxWidth().padding(32.dp))
+        if (page == "stats") item { Stats(store) }
+        if (page == "playlists") {
+            if (store.playlists.isEmpty()) item { Text("Нажми ⋯ у любого трека и выбери «Добавить в плейлист».", color = Dim) }
+            items(store.playlists.keys.toList()) { name -> NavRow(Icons.Rounded.QueueMusic, name) { open("pl:$name") } }
+        }
+        if (list.isNotEmpty()) {
+            item {
+                Column(Modifier.fillMaxWidth(), horizontalAlignment = Alignment.CenterHorizontally) {
+                    Art(list.first().art, Modifier.size(230.dp).shadow(28.dp, RoundedCornerShape(14.dp)).clip(RoundedCornerShape(14.dp)))
+                    Label("Треков: ${list.size}", 13, Dim, modifier = Modifier.padding(10.dp))
+                    Row(Modifier.padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
+                        GlassPill(Icons.Rounded.PlayArrow, "Слушать", Modifier.weight(1f)) { deck.play(list, 0) }
+                        GlassPill(Icons.Rounded.Shuffle, "Перемешать", Modifier.weight(1f)) { deck.play(list.shuffled(), 0) }
+                    }
+                }
+            }
+        } else if (page != "stats" && page != "playlists") item {
+            Text(if (page == "sc") s.profileStatus else "Пока пусто", color = Dim, textAlign = TextAlign.Center,
+                modifier = Modifier.fillMaxWidth().padding(32.dp))
         }
         itemsIndexed(list) { i, t -> TrackRow(t, store, deck) { deck.play(list, i) } }
-        if (s.library == 1 && s.profile.more != null) item { More { more() } }
+        if (page == "sc" && s.profile.more != null) item { More { more() } }
     }
 }
 
-@Composable
-private fun Setting(name: String, value: Float, range: ClosedFloatingPointRange<Float>, change: (Float) -> Unit, done: () -> Unit) {
-    Label(name, 15, weight = FontWeight.SemiBold)
-    Slider(value, change, valueRange = range, onValueChangeFinished = done,
-        colors = SliderDefaults.colors(thumbColor = Color.White, activeTrackColor = Color.White, inactiveTrackColor = Color.White.copy(.2f)))
-}
-
-@Composable
-private fun Toggle(name: String, value: Boolean, change: (Boolean) -> Unit) {
-    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
-        Label(name, 15, weight = FontWeight.SemiBold, modifier = Modifier.weight(1f))
-        Switch(value, change, colors = SwitchDefaults.colors(checkedThumbColor = Color.Black, checkedTrackColor = Color.White))
-    }
-}
-
-@Composable
-private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
-    Column(Modifier.fillMaxWidth().frost(30.dp).padding(18.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Label(title, 20, weight = FontWeight.Black)
-        content()
-    }
-}
-
-@Composable
-fun Settings(s: Screen, store: Store, deck: Deck, back: () -> Unit) {
-    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad, verticalArrangement = Arrangement.spacedBy(14.dp)) {
-        item { Title("Настройки") { GlassButton(Icons.Rounded.Close, 48.dp, "Закрыть", onClick = back) } }
-        item {
-            Group("SoundCloud") {
-                Field(store.nick, "Твой ник из адреса профиля", { store.nick = it; s.profile = Feed(emptyList()); store.save() }) {}
-                Label("Читаются только открытые лайки", 12, Dim)
-            }
-        }
-        item {
-            Group("Стекло") {
-                Setting("Матовость", store.blur, 2f..40f, { store.blur = it }) { store.save() }
-                Setting("Преломление", store.refraction, 0f..2.5f, { store.refraction = it }) { store.save() }
-                Setting("Белизна", store.tint, 0f..0.25f, { store.tint = it }) { store.save() }
-            }
-        }
-        item {
-            Group("Вид") {
-                Chips(backgrounds, store.background) { store.background = it; store.save() }
-                Toggle("Живой фон", store.animate) { store.animate = it; store.save() }
-                Toggle("Цветные обложки", store.colorArt) { store.colorArt = it; store.save() }
-                Toggle("Биты в плеере", store.beat) { store.beat = it; store.save() }
-            }
-        }
-        item {
-            Group("Звук") {
-                Setting("Скорость: ${"%.2f".format(store.speed)}×", store.speed, 0.5f..1.5f, { store.speed = it; deck.applySpeed() }) { store.save() }
-            }
-        }
-        item {
-            Group("Данные") {
-                Action(Icons.Rounded.Delete, "Очистить историю", false) { store.clearHistory() }
-                Action(Icons.Rounded.Restore, "Вернуть скрытые треки (${store.dislikes.size})", false) { store.clearDislikes() }
-            }
-        }
-    }
-}
-
-/** Волна: пучок тонких нитей, которые скручиваются и разгоняются, когда играет музыка */
 @Composable
 private fun WaveHero(active: Boolean, loading: Boolean, now: String?, click: () -> Unit) {
     val time = LocalTime.current
     val energy by animateFloatAsState(if (active) 1f else .42f, tween(900), label = "energy")
-    Box(Modifier.fillMaxWidth().height(330.dp).clip(RoundedCornerShape(36.dp)).clickable(onClick = click), Alignment.Center) {
+    val accent = LocalAccent.current
+    Box(Modifier.fillMaxWidth().height(250.dp).squish(click).clip(RoundedCornerShape(24.dp))
+        .background(Brush.linearGradient(listOf(accent.copy(.75f), Color(0xFF5E1AA8).copy(.6f), Color(0xFF101014))))) {
         Canvas(Modifier.fillMaxSize()) {
             val t = time.value
-            val mid = size.height / 2
-            repeat(34) { n ->
-                val k = n / 33f
+            val mid = size.height * .45f
+            repeat(28) { n ->
+                val k = n / 27f
                 val path = Path()
                 var x = 0f
                 while (x <= size.width + 16f) {
                     val u = x / size.width
-                    val envelope = kotlin.math.sin(u * 3.14159f).coerceAtLeast(0f)
-                    val y = mid + envelope * energy * size.height * .27f * (
-                        kotlin.math.sin(u * 7f + t * 1.3f + k * 2.6f) * .7f +
-                        kotlin.math.sin(u * 13f - t * 2.1f + k * 5f) * .3f * energy) +
+                    val y = mid + kotlin.math.sin(u * 3.14159f).coerceAtLeast(0f) * energy * size.height * .27f *
+                        (kotlin.math.sin(u * 7f + t * 1.3f + k * 2.6f) * .7f + kotlin.math.sin(u * 13f - t * 2.1f + k * 5f) * .3f) +
                         (k - .5f) * size.height * .22f * kotlin.math.sin(u * 4f + t * .7f)
                     if (x == 0f) path.moveTo(x, y) else path.lineTo(x, y)
                     x += 16f
                 }
                 val glow = 1f - kotlin.math.abs(k - .5f) * 2f
-                drawPath(path, Color.White.copy(.07f + glow * .38f),
-                    style = androidx.compose.ui.graphics.drawscope.Stroke((.6f + glow).dp.toPx()))
+                drawPath(path, Color.White.copy(.08f + glow * .35f), style = androidx.compose.ui.graphics.drawscope.Stroke((.6f + glow).dp.toPx()))
             }
         }
-        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-            Box(Modifier.size(92.dp).liquidGlass(46.dp, .5f), Alignment.Center) {
-                if (loading) CircularProgressIndicator(color = Color.White)
-                else Icon(if (active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Моя волна", Modifier.size(52.dp), Color.White)
+        Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
+            Column(Modifier.weight(1f)) {
+                Label("Моя волна", 24, weight = FontWeight.Bold)
+                Label(now ?: "Подстраивается под твой вкус", 13, Color.White.copy(.7f))
             }
-        }
-        Column(Modifier.align(Alignment.BottomCenter).padding(14.dp), horizontalAlignment = Alignment.CenterHorizontally) {
-            Label("Моя волна", 30, weight = FontWeight.Black)
-            Label(now ?: "Подстраивается под то, что ты слушаешь", 13, Dim)
+            Box(Modifier.size(56.dp).liquidGlass(28.dp, .5f), Alignment.Center) {
+                if (loading) CircularProgressIndicator(Modifier.size(26.dp), Color.White)
+                else Icon(if (active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Моя волна", Modifier.size(34.dp), Color.White)
+            }
         }
     }
 }
 
 @Composable
 private fun Stats(store: Store) {
-    Column(Modifier.fillMaxWidth().padding(top = 8.dp).frost(32.dp).padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Text("${store.totalMs / 60000}", color = Color.White, fontSize = 72.sp, fontWeight = FontWeight.Black)
-        Label("минут музыки с этой версии", 15, Dim)
+    Column(Modifier.fillMaxWidth().frost(24.dp).padding(22.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Text("${store.totalMs / 60000}", color = LocalAccent.current, fontSize = 72.sp, fontWeight = FontWeight.Black)
+        Label("минут музыки", 15, Dim)
         val top = store.plays.entries.sortedByDescending { it.value }.take(5)
-        if (top.isNotEmpty()) Label("Чаще всего слушаешь", 20, weight = FontWeight.Black, modifier = Modifier.padding(top = 12.dp))
+        if (top.isNotEmpty()) Label("Чаще всего слушаешь", 20, weight = FontWeight.Bold, modifier = Modifier.padding(top = 12.dp))
         top.forEach { (artist, n) ->
             Column {
                 Label("$artist: $n", 15, weight = FontWeight.SemiBold)
-                Box(Modifier.padding(top = 4.dp).fillMaxWidth(n.toFloat() / top.first().value).height(6.dp).clip(CircleShape).background(Color.White))
+                Box(Modifier.padding(top = 4.dp).fillMaxWidth(n.toFloat() / top.first().value).height(6.dp).clip(CircleShape).background(LocalAccent.current))
+            }
+        }
+    }
+}
+
+fun Modifier.frost(radius: Dp) = clip(RoundedCornerShape(radius)).background(Color.White.copy(.09f))
+    .border(.8.dp, Brush.linearGradient(listOf(Color.White.copy(.28f), Color.Transparent, Color.White.copy(.1f))), RoundedCornerShape(radius))
+
+@Composable
+private fun Setting(name: String, value: Float, range: ClosedFloatingPointRange<Float>, change: (Float) -> Unit, done: () -> Unit) {
+    Label(name, 16)
+    val span = range.endInclusive - range.start
+    GlassSlider((value - range.start) / span, { change(range.start + it * span) }, done)
+}
+
+@Composable
+private fun Toggle(name: String, value: Boolean, change: (Boolean) -> Unit) {
+    Row(Modifier.fillMaxWidth().padding(vertical = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+        Label(name, 16, modifier = Modifier.weight(1f))
+        GlassSwitch(value, change)
+    }
+}
+
+@Composable
+private fun Group(title: String, content: @Composable ColumnScope.() -> Unit) {
+    Label(title, 13, Dim, FontWeight.SemiBold, Modifier.padding(start = 16.dp, top = 12.dp, bottom = 6.dp))
+    Column(Modifier.fillMaxWidth().frost(24.dp).padding(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp), content = content)
+}
+
+@Composable
+fun Settings(s: Screen, store: Store, deck: Deck, back: () -> Unit) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
+        item { PageTitle("Настройки", back) }
+        item {
+            Column {
+                Group("SOUNDCLOUD") {
+                    Field(store.nick, "Твой ник из адреса профиля", { store.nick = it; s.profile = Feed(emptyList()); store.save() }) {}
+                }
+            }
+        }
+        item {
+            Column {
+                Group("ЖИДКОЕ СТЕКЛО") {
+                    Setting("Матовость", store.blur, 2f..40f, { store.blur = it }) { store.save() }
+                    Setting("Преломление", store.refraction, 0f..2.5f, { store.refraction = it }) { store.save() }
+                    Setting("Белизна", store.tint, 0f..0.25f, { store.tint = it }) { store.save() }
+                }
+            }
+        }
+        item {
+            Column {
+                Group("ОФОРМЛЕНИЕ") {
+                    Segmented(backgrounds, store.background) { store.background = it; store.save() }
+                    Toggle("Красный акцент", store.redAccent) { store.redAccent = it; store.save() }
+                    Toggle("Цветные обложки", store.colorArt) { store.colorArt = it; store.save() }
+                    Toggle("Живой фон", store.animate) { store.animate = it; store.save() }
+                    Toggle("Биты в плеере", store.beat) { store.beat = it; store.save() }
+                }
+            }
+        }
+        item {
+            Column {
+                Group("ЗВУК") {
+                    Setting("Скорость: ${"%.2f".format(store.speed)}×", store.speed, 0.5f..1.5f, { store.speed = it; deck.applySpeed() }) { store.save() }
+                }
+            }
+        }
+        item {
+            Column {
+                Group("ДАННЫЕ") {
+                    GlassPill(Icons.Rounded.Delete, "Очистить историю", Modifier.fillMaxWidth()) { store.clearHistory() }
+                    GlassPill(Icons.Rounded.Restore, "Вернуть скрытые (${store.dislikes.size})", Modifier.fillMaxWidth()) { store.clearDislikes() }
+                }
             }
         }
     }

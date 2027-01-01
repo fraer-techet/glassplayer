@@ -26,17 +26,18 @@ class Store(ctx: Context) {
     var blur by mutableFloatStateOf(p.getFloat("blur", 16f))
     var refraction by mutableFloatStateOf(p.getFloat("refraction", 1.4f))
     var tint by mutableFloatStateOf(p.getFloat("tint", .08f))
-    var background by mutableIntStateOf(p.getInt("bg", 0))
+    var background by mutableIntStateOf(p.getInt("bg5", 3))
     var animate by mutableStateOf(p.getBoolean("animate", true))
-    var colorArt by mutableStateOf(p.getBoolean("colorArt", false))
+    var colorArt by mutableStateOf(p.getBoolean("color5", true))
     var beat by mutableStateOf(p.getBoolean("beat", true))
+    var redAccent by mutableStateOf(p.getBoolean("red", true))
     var speed by mutableFloatStateOf(p.getFloat("speed", 1f))
     var character by mutableIntStateOf(p.getInt("character", 1))
 
     fun save() {
         p.edit().putString("sc", nick).putFloat("blur", blur).putFloat("refraction", refraction)
-            .putFloat("tint", tint).putInt("bg", background).putBoolean("animate", animate)
-            .putBoolean("colorArt", colorArt).putFloat("speed", speed).putInt("character", character).putBoolean("beat", beat).apply()
+            .putFloat("tint", tint).putInt("bg5", background).putBoolean("animate", animate)
+            .putBoolean("color5", colorArt).putBoolean("red", redAccent).putFloat("speed", speed).putInt("character", character).putBoolean("beat", beat).apply()
     }
 
     fun addTo(name: String, t: Track) {

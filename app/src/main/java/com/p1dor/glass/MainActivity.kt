@@ -22,6 +22,8 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.*
 import androidx.compose.ui.graphics.rememberGraphicsLayer
@@ -47,18 +49,17 @@ fun App() {
     val store = remember { Store(ctx) }
     val deck = remember { Deck(ctx, store) }
     val screen = remember { Screen() }
+    val menu = remember { MenuState() }
     val clock = rememberClock(store.animate)
     var tab by remember { mutableIntStateOf(0) }
+    var page by remember { mutableStateOf<String?>(null) }
     var open by remember { mutableStateOf(false) }
-    var settings by remember { mutableStateOf(false) }
     var granted by remember { mutableStateOf(false) }
 
     val perms = if (Build.VERSION.SDK_INT >= 33)
         arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
     else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) {
-        granted = it[perms[0]] == true
-    }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted = it[perms[0]] == true }
     LaunchedEffect(Unit) { ask.launch(perms) }
     LaunchedEffect(granted) {
         if (granted) {
@@ -70,76 +71,90 @@ fun App() {
 
     val bgLayer = rememberGraphicsLayer()
     val sceneLayer = rememberGraphicsLayer()
+    val appLayer = rememberGraphicsLayer()
+    val accent = if (store.redAccent) Red else Color.White
 
     CompositionLocalProvider(
         LocalTime provides clock,
         LocalGlass provides GlassStyle(store.blur, store.refraction, store.tint),
-        LocalColorArt provides store.colorArt
+        LocalColorArt provides store.colorArt,
+        LocalAccent provides accent,
+        LocalMenu provides menu
     ) {
         Box(Modifier.fillMaxSize().background(Color.Black)) {
-            Box(Modifier.fillMaxSize().backdropSource(sceneLayer)) {
-                LiveBackground(store.background, Modifier.fillMaxSize().backdropSource(bgLayer, cache = true))
-                CompositionLocalProvider(LocalBackdrop provides bgLayer) {
-                    Box(Modifier.fillMaxSize().statusBarsPadding()) {
-                        if (settings) Settings(screen, store, deck) { settings = false }
-                        else when (tab) {
-                            0 -> Home(screen, store, deck) { settings = true }
-                            1 -> FeedScreen(screen, store, deck)
-                            2 -> SearchScreen(screen, store, deck)
-                            else -> Library(screen, store, deck)
+            Box(Modifier.fillMaxSize().backdropSource(appLayer)) {
+                Box(Modifier.fillMaxSize().backdropSource(sceneLayer)) {
+                    Box(Modifier.fillMaxSize().backdropSource(bgLayer, cache = true)) {
+                        LiveBackground(store.background, Modifier.fillMaxSize())
+                        // лёгкий цвет от обложки сверху, чтобы стеклу было что преломлять
+                        deck.current?.let { Art(it.art, Modifier.fillMaxWidth().height(380.dp).blur(90.dp).alpha(.35f)) }
+                    }
+                    CompositionLocalProvider(LocalBackdrop provides bgLayer) {
+                        Box(Modifier.fillMaxSize().statusBarsPadding()) {
+                            val p = page
+                            if (p == "settings") Settings(screen, store, deck) { page = null }
+                            else if (p != null) Collection(p, screen, store, deck, { page = if (p.startsWith("pl:")) "playlists" else null }) { page = it }
+                            else when (tab) {
+                                0 -> Home(screen, store, deck) { page = "settings" }
+                                1 -> FeedScreen(screen, store, deck)
+                                2 -> Radio(screen, store, deck)
+                                3 -> Library(screen, store, deck) { page = it }
+                                else -> SearchScreen(screen, store, deck)
+                            }
                         }
                     }
                 }
-            }
 
-            CompositionLocalProvider(LocalBackdrop provides sceneLayer) {
-                Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(12.dp),
-                    horizontalAlignment = Alignment.CenterHorizontally) {
-                    if (deck.status.isNotEmpty()) Box(Modifier.liquidGlass(18.dp).padding(14.dp, 8.dp)) {
-                        Text(deck.status, color = Color.White, fontSize = 13.sp)
-                    }
-                    deck.current?.let { t ->
-                        Column(Modifier.fillMaxWidth().liquidGlass(36.dp).clickable { open = true }.padding(9.dp)) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
-                                Art(t.art, Modifier.size(50.dp).clip(CircleShape))
-                                Column(Modifier.padding(horizontal = 12.dp).weight(1f)) {
+                CompositionLocalProvider(LocalBackdrop provides sceneLayer) {
+                    Column(Modifier.align(Alignment.BottomCenter).navigationBarsPadding().padding(horizontal = 16.dp, vertical = 8.dp)) {
+                        if (deck.status.isNotEmpty()) Box(Modifier.align(Alignment.CenterHorizontally).liquidGlass(18.dp).padding(14.dp, 8.dp)) {
+                            Text(deck.status, color = Color.White, fontSize = 13.sp)
+                        }
+                        deck.current?.let { t ->
+                            Row(Modifier.padding(bottom = 8.dp).fillMaxWidth().height(58.dp).squish { open = true }.liquidGlass(29.dp)
+                                .padding(horizontal = 9.dp), verticalAlignment = Alignment.CenterVertically) {
+                                Art(t.art, Modifier.size(40.dp).clip(CircleShape))
+                                Column(Modifier.padding(horizontal = 11.dp).weight(1f)) {
                                     Label(t.title, 15, weight = FontWeight.SemiBold); Label(t.artist, 12, Dim)
                                 }
-                                GlassButton(if (deck.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, 46.dp, "Пауза или играть") { deck.toggle() }
-                                Spacer(Modifier.width(8.dp))
-                                GlassButton(Icons.Rounded.SkipNext, 46.dp, "Следующий") { deck.next() }
-                            }
-                            val frac = if (deck.duration > 0) (deck.position.toFloat() / deck.duration).coerceIn(0f, 1f) else 0f
-                            Box(Modifier.padding(start = 24.dp, end = 24.dp, top = 7.dp).fillMaxWidth().height(2.dp).background(Color.White.copy(.15f))) {
-                                Box(Modifier.fillMaxWidth(frac).fillMaxHeight().background(Color.White))
+                                Icon(if (deck.playing) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Пауза или играть",
+                                    Modifier.squish { deck.toggle() }.padding(6.dp).size(30.dp), Color.White)
+                                Icon(Icons.Rounded.FastForward, "Следующий", Modifier.squish { deck.next() }.padding(6.dp).size(30.dp), Color.White)
                             }
                         }
-                        Spacer(Modifier.height(10.dp))
-                    }
-                    BoxWithConstraints(Modifier.fillMaxWidth().height(68.dp).liquidGlass(34.dp).padding(6.dp)) {
-                        val w = maxWidth / 4
-                        val x by animateDpAsState(w * tab, spring(.6f, 320f), label = "drop")
-                        Box(Modifier.offset(x = x).width(w).fillMaxHeight().clip(CircleShape).background(Color.White.copy(.22f)))
-                        Row(Modifier.fillMaxSize()) {
-                            listOf(Icons.Rounded.Home to "Главная", Icons.Rounded.DynamicFeed to "Лента",
-                                Icons.Rounded.Search to "Поиск", Icons.Rounded.LibraryMusic to "Коллекция").forEachIndexed { i, (icon, name) ->
-                                Column(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).clickable { tab = i; settings = false },
-                                    Arrangement.Center, Alignment.CenterHorizontally) {
-                                    Icon(icon, null, tint = Color.White)
-                                    Label(name, 11, weight = FontWeight.SemiBold)
+                        // четыре вкладки в капсуле и отдельная круглая кнопка поиска
+                        Row(verticalAlignment = Alignment.CenterVertically) {
+                            BoxWithConstraints(Modifier.weight(1f).height(64.dp).liquidGlass(32.dp).padding(4.dp)) {
+                                val w = maxWidth / 4
+                                val x by animateDpAsState(w * tab.coerceAtMost(3), spring(.6f, 320f), label = "drop")
+                                val seen by animateFloatAsState(if (tab < 4) .2f else 0f, label = "seen")
+                                Box(Modifier.offset(x = x).width(w).fillMaxHeight().clip(CircleShape).background(Color.White.copy(seen)))
+                                Row(Modifier.fillMaxSize()) {
+                                    listOf(Icons.Rounded.Home to "Главная", Icons.Rounded.GridView to "Новое",
+                                        Icons.Rounded.Sensors to "Радио", Icons.Rounded.LibraryMusic to "Медиатека").forEachIndexed { i, (icon, name) ->
+                                        val color = if (i == tab) accent else Color.White
+                                        Column(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).clickable { tab = i; page = null },
+                                            Arrangement.Center, Alignment.CenterHorizontally) {
+                                            Icon(icon, null, tint = color)
+                                            Label(name, 10, color, FontWeight.SemiBold)
+                                        }
+                                    }
                                 }
                             }
+                            Spacer(Modifier.width(10.dp))
+                            GlassButton(Icons.Rounded.Search, 64.dp, "Поиск", tint = if (tab == 4) accent else Color.White) { tab = 4; page = null }
                         }
                     }
                 }
-            }
 
-            AnimatedVisibility(open && deck.current != null,
-                enter = slideInVertically(spring(.82f, 280f)) { it }, exit = slideOutVertically { it }) {
-                NowPlaying(deck, store) { open = false }
+                BackHandler(page != null && !open) { page = if (page?.startsWith("pl:") == true) "playlists" else null }
+                BackHandler(open) { open = false }
+                AnimatedVisibility(open && deck.current != null,
+                    enter = slideInVertically(spring(.86f, 260f)) { it }, exit = slideOutVertically(tween(280)) { it }) {
+                    NowPlaying(deck, store) { open = false }
+                }
             }
-            BackHandler(settings && !open) { settings = false }
-            BackHandler(open) { open = false }
+            CompositionLocalProvider(LocalBackdrop provides appLayer) { MenuOverlay(store) }
         }
     }
 }

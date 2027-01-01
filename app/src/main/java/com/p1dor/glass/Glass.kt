@@ -79,7 +79,8 @@ half4 main(float2 c) {
     float sheen = smoothstep(0.08, 0.0, abs((c.x + c.y) / (res.x + res.y) - fract(time * 0.07) * 2.0 + 0.5));
     float top = (1.0 - smoothstep(0.0, 0.45, c.y / res.y)) * 0.05;
     float inner = smoothstep(0.55, 1.0, e) * 0.07;
-    return half4(half3(lum * 1.1 + spec * 0.7 + sheen * 0.06 + top + inner), 1.0);
+    half3 rich = mix(half3(lum), col, 1.55);
+    return half4(rich * 1.08 + half3(spec * 0.6 + sheen * 0.05 + top + inner), 1.0);
 }
 """
 
