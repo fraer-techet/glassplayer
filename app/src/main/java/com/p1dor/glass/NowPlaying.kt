@@ -49,8 +49,8 @@ fun NowPlaying(deck: Deck, store: Store, close: () -> Unit) {
             val dt = if (last == 0L) .016f else ((now - last) / 1e9f).coerceAtMost(.05f)
             last = now
             val target = if (deck.playing && store.beat) Beat.level() else 0f
-            val k = if (target > pulse.floatValue) 22f else 6f
-            pulse.floatValue += (target - pulse.floatValue) * (k * dt).coerceAtMost(1f)
+            // удар появляется сразу, затухает плавно
+            pulse.floatValue = maxOf(target, pulse.floatValue * kotlin.math.exp(-dt * 7.5f))
             phase.floatValue += dt * (1f + pulse.floatValue * 2f)
         }
     }
@@ -105,7 +105,8 @@ fun NowPlaying(deck: Deck, store: Store, close: () -> Unit) {
                         Row(Modifier.padding(top = 10.dp), verticalAlignment = Alignment.CenterVertically) {
                             Column(Modifier.weight(1f)) {
                                 Label(t.title, 23, weight = FontWeight.Bold)
-                                Label(t.artist, 20, Color.White.copy(.6f))
+                                val nav = LocalNav.current
+                                Label(t.artist, 20, Color.White.copy(.6f), modifier = Modifier.clickable { artistOf(t)?.let { nav("artist:$it") } })
                             }
                             GlassButton(if (store.liked(t)) Icons.Rounded.Star else Icons.Rounded.StarBorder, 40.dp, "В любимые") { store.toggleLike(t) }
                             Spacer(Modifier.width(10.dp))
@@ -149,6 +150,13 @@ fun NowPlaying(deck: Deck, store: Store, close: () -> Unit) {
                 Volume()
                 Row(Modifier.fillMaxWidth().padding(vertical = 12.dp), Arrangement.SpaceEvenly) {
                     Tool(Icons.Rounded.FormatQuote, "Текст", panel == 1) { panel = if (panel == 1) 0 else 1 }
+                    MenuButton(icon = Icons.Rounded.Speed, glass = true) {
+                        soundModes.mapIndexed { i, mode ->
+                            Entry(if (store.sound == i) Icons.Rounded.Check else Icons.Rounded.Speed, mode.first) {
+                                store.sound = i; store.save(); deck.applySpeed()
+                            }
+                        }
+                    }
                     MenuButton(icon = Icons.Rounded.Bedtime, glass = true) {
                         listOf(0, 15, 30, 60).map { m ->
                             Entry(if (deck.sleepMinutes == m) Icons.Rounded.Check else Icons.Rounded.Bedtime,

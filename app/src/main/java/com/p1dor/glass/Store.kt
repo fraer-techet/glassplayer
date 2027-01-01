@@ -6,6 +6,9 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /** Всё, что хранится на телефоне: коллекция и настройки */
+const val LEARN = 7
+val soundModes = listOf("Обычный" to 1f, "Slowed" to .85f, "Super slowed" to .75f, "Nightcore" to 1.22f)
+
 class Store(ctx: Context) {
     private val p = ctx.getSharedPreferences("glass", Context.MODE_PRIVATE)
 
@@ -15,8 +18,19 @@ class Store(ctx: Context) {
     var follows by mutableStateOf(p.getStringSet("follows", emptySet())!!.toSet()); private set
     var dislikes by mutableStateOf(p.getStringSet("dislikes", emptySet())!!.toSet()); private set
 
-    /** Файлы с телефона: тоже «мой вкус» (не сохраняются, читаются при запуске) */
-    var localTracks: List<Track> = emptyList()
+    /** Сколько разных треков дослушано: пока мало, рекомендации закрыты */
+    var learned by mutableStateOf(p.getStringSet("learned", emptySet())!!.toSet()); private set
+    val ready get() = learned.size >= LEARN
+    val left get() = (LEARN - learned.size).coerceAtLeast(0)
+    var artists by mutableStateOf(readArtists()); private set
+    var sound by mutableIntStateOf(p.getInt("sound", 0))
+    var beatDelay by mutableFloatStateOf(p.getFloat("beatDelay", 150f))
+    val rate get() = speed * soundModes[sound].second
+
+    private fun readArtists(): Map<String, Pair<String, String>> = runCatching {
+        val o = JSONObject(p.getString("artists", "{}")!!)
+        o.keys().asSequence().associateWith { o.getJSONArray(it).let { a -> a.getString(0) to a.getString(1) } }
+    }.getOrDefault(emptyMap())
     var playlists by mutableStateOf(p.getStringSet("playlists", emptySet())!!.sorted().associateWith { read("pl:$it") }); private set
     var totalMs by mutableLongStateOf(p.getLong("totalMs", 0)); private set
     var scores by mutableStateOf(readMap("scores")); private set
@@ -37,7 +51,7 @@ class Store(ctx: Context) {
     fun save() {
         p.edit().putString("sc", nick).putFloat("blur", blur).putFloat("refraction", refraction)
             .putFloat("tint", tint).putInt("bg5", background).putBoolean("animate", animate)
-            .putBoolean("color5", colorArt).putBoolean("red", redAccent).putFloat("speed", speed).putInt("character", character).putBoolean("beat", beat).apply()
+            .putBoolean("color5", colorArt).putBoolean("red", redAccent).putInt("sound", sound).putFloat("beatDelay", beatDelay).putFloat("speed", speed).putInt("character", character).putBoolean("beat", beat).apply()
     }
 
     fun addTo(name: String, t: Track) {
@@ -56,7 +70,11 @@ class Store(ctx: Context) {
         if (ms < 3000) return
         totalMs += ms
         val full = ms > 60_000 || (t.durationMs > 0 && ms > t.durationMs / 2)
-        if (full) plays = plays + (t.artist to (plays[t.artist] ?: 0) + 1)
+        if (full) {
+            plays = plays + (t.artist to (plays[t.artist] ?: 0) + 1)
+            learned = learned + t.key
+            p.edit().putStringSet("learned", learned).apply()
+        }
         val delta = if (full) 1 else if (ms < 20_000) -1 else 0
         scores = scores + (t.artist to ((scores[t.artist] ?: 0) + delta).coerceIn(-6, 20))
         p.edit().putLong("totalMs", totalMs).putString("scores", JSONObject(scores as Map<*, *>).toString())
@@ -64,8 +82,7 @@ class Store(ctx: Context) {
     }
 
     fun taste(artist: String) = (scores[artist] ?: 0) +
-        3 * likes.count { it.artist == artist } + 3 * reposts.count { it.artist == artist } +
-        (if (localTracks.any { it.artist == artist }) 2 else 0)
+        3 * likes.count { it.artist == artist } + 3 * reposts.count { it.artist == artist }
 
     private fun readMap(name: String): Map<String, Int> = runCatching {
         val o = JSONObject(p.getString(name, "{}")!!)
@@ -80,9 +97,12 @@ class Store(ctx: Context) {
         if (history.firstOrNull()?.key == t.key) return
         history = (listOf(t) + history.filter { it.key != t.key }).take(100); write("history", history)
     }
-    fun toggleFollow(url: String) {
-        follows = if (url in follows) follows - url else follows + url
-        p.edit().putStringSet("follows", follows).apply()
+    fun toggleFollow(url: String, name: String, avatar: String? = null) {
+        if (url in follows) { follows = follows - url; artists = artists - url }
+        else { follows = follows + url; artists = artists + (url to (name to (avatar ?: ""))) }
+        val o = JSONObject()
+        artists.forEach { (k, v) -> o.put(k, JSONArray().put(v.first).put(v.second)) }
+        p.edit().putStringSet("follows", follows).putString("artists", o.toString()).apply()
     }
     fun dislike(t: Track) {
         dislikes = dislikes + t.key
@@ -99,7 +119,7 @@ class Store(ctx: Context) {
         val a = JSONArray()
         list.forEach {
             a.put(JSONObject().put("t", it.title).put("a", it.artist).put("i", it.art ?: "")
-                .put("u", it.uri?.toString() ?: "").put("s", it.sc ?: "").put("p", it.artistUrl ?: "")
+                .put("s", it.sc ?: "").put("p", it.artistUrl ?: "")
                 .put("d", it.durationMs))
         }
         p.edit().putString(name, a.toString()).apply()
@@ -110,8 +130,7 @@ class Store(ctx: Context) {
         List(a.length()) { n ->
             val o = a.getJSONObject(n)
             fun s(k: String) = o.optString(k).ifEmpty { null }
-            Track(o.getString("t"), o.getString("a"), s("i"), s("u")?.let(android.net.Uri::parse),
-                s("s"), s("p"), o.optLong("d"))
+            Track(o.getString("t"), o.getString("a"), s("i"), s("s"), s("p"), o.optLong("d"))
         }
-    }.getOrDefault(emptyList())
+    }.getOrDefault(emptyList()).filter { it.sc != null } // старые файлы с телефона выкидываем
 }

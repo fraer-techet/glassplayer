@@ -65,7 +65,7 @@ fun LyricsView(t: Track, deck: Deck, store: Store, modifier: Modifier) {
         var start = -1L
         while (deck.playing) withFrameNanos {
             if (start < 0) start = it
-            smooth.longValue = base + ((it - start) / 1_000_000L * store.speed).toLong()
+            smooth.longValue = base + ((it - start) / 1_000_000L * store.rate).toLong()
         }
     }
 

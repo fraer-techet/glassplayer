@@ -4,6 +4,8 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import org.schabi.newpipe.extractor.*
 import org.schabi.newpipe.extractor.channel.ChannelInfo
+import org.schabi.newpipe.extractor.channel.ChannelInfoItem
+import org.schabi.newpipe.extractor.playlist.PlaylistInfoItem
 import org.schabi.newpipe.extractor.channel.tabs.ChannelTabInfo
 import org.schabi.newpipe.extractor.downloader.*
 import org.schabi.newpipe.extractor.playlist.PlaylistInfo
@@ -31,6 +33,10 @@ private object Http : Downloader() {
         } finally { c.disconnect() }
     }
 }
+
+class Person(val name: String, val url: String, val avatar: String?, val followers: Long)
+class SetItem(val name: String, val url: String, val art: String?, val count: Long)
+class ArtistPage(val person: Person, val banner: String?, val about: String, val tracks: Feed, val sets: List<SetItem>)
 
 enum class Mode(val title: String) { LIKES("Лайки"), TRACKS("Треки"), SEARCH("Поиск") }
 
@@ -93,6 +99,35 @@ object Sc {
                 }
             }
         }
+    }
+
+    suspend fun people(text: String): List<Person> = withContext(Dispatchers.IO) {
+        val q = service.searchQHFactory.fromQuery(text, listOf("users"), "")
+        SearchInfo.getInfo(service, q).relatedItems.filterIsInstance<ChannelInfoItem>().map {
+            Person(it.name, it.url, it.thumbnails.lastOrNull()?.url, it.subscriberCount)
+        }
+    }
+
+    suspend fun artist(url: String): ArtistPage = withContext(Dispatchers.IO) {
+        val info = ChannelInfo.getInfo(service, url)
+        var tracks = Feed(emptyList())
+        val sets = mutableListOf<SetItem>()
+        info.tabs.forEach { tab ->
+            if ("tracks" in tab.contentFilters) {
+                val t = ChannelTabInfo.getInfo(service, tab)
+                tracks = feed(t.relatedItems, t.nextPage) { p ->
+                    ChannelTabInfo.getMoreItems(service, tab, p).let { it.items to it.nextPage }
+                }
+            } else if ("albums" in tab.contentFilters || "playlists" in tab.contentFilters) runCatching {
+                ChannelTabInfo.getInfo(service, tab).relatedItems.filterIsInstance<PlaylistInfoItem>().forEach {
+                    sets += SetItem(it.name, it.url, it.thumbnails.lastOrNull()?.url, it.streamCount)
+                }
+            }
+        }
+        ArtistPage(
+            Person(info.name, url, info.avatars.lastOrNull()?.url, info.subscriberCount),
+            info.banners.lastOrNull()?.url, info.description ?: "", tracks, sets.distinctBy { it.url }
+        )
     }
 
     /** Похожие треки от самого SoundCloud */

@@ -52,20 +52,15 @@ fun App() {
     val menu = remember { MenuState() }
     val clock = rememberClock(store.animate)
     var tab by remember { mutableIntStateOf(0) }
-    var page by remember { mutableStateOf<String?>(null) }
+    var stack by remember { mutableStateOf(listOf<String>()) }
+    val page = stack.lastOrNull()
     var open by remember { mutableStateOf(false) }
-    var granted by remember { mutableStateOf(false) }
 
-    val perms = if (Build.VERSION.SDK_INT >= 33)
-        arrayOf(Manifest.permission.READ_MEDIA_AUDIO, Manifest.permission.POST_NOTIFICATIONS)
-    else arrayOf(Manifest.permission.READ_EXTERNAL_STORAGE)
-    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestMultiplePermissions()) { granted = it[perms[0]] == true }
-    LaunchedEffect(Unit) { ask.launch(perms) }
-    LaunchedEffect(granted) {
-        if (granted) {
-            screen.local = withContext(Dispatchers.IO) { loadLocal(ctx) }
-            store.localTracks = screen.local
-        }
+    // нужно только для кнопок плеера в шторке
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { }
+    LaunchedEffect(Unit) {
+        if (Build.VERSION.SDK_INT >= 33) ask.launch(Manifest.permission.POST_NOTIFICATIONS)
+        Beat.delayMs = store.beatDelay.toLong()
     }
     LaunchedEffect(Unit) { while (true) { deck.tick(); delay(150) } }
 
@@ -74,7 +69,11 @@ fun App() {
     val appLayer = rememberGraphicsLayer()
     val accent = if (store.redAccent) Red else Color.White
 
+    val nav: (String) -> Unit = { open = false; menu.close(); stack = stack + it }
+    val back = { stack = stack.dropLast(1) }
+
     CompositionLocalProvider(
+        LocalNav provides nav,
         LocalTime provides clock,
         LocalGlass provides GlassStyle(store.blur, store.refraction, store.tint),
         LocalColorArt provides store.colorArt,
@@ -92,13 +91,15 @@ fun App() {
                     CompositionLocalProvider(LocalBackdrop provides bgLayer) {
                         Box(Modifier.fillMaxSize().statusBarsPadding()) {
                             val p = page
-                            if (p == "settings") Settings(screen, store, deck) { page = null }
-                            else if (p != null) Collection(p, screen, store, deck, { page = if (p.startsWith("pl:")) "playlists" else null }) { page = it }
+                            if (p == "settings") Settings(screen, store, deck, back)
+                            else if (p != null && p.startsWith("artist:")) ArtistScreen(p.removePrefix("artist:"), store, deck, back)
+                            else if (p != null && p.startsWith("set:")) SetScreen(p.removePrefix("set:"), store, deck, back)
+                            else if (p != null) Collection(p, screen, store, deck, back, nav)
                             else when (tab) {
-                                0 -> Home(screen, store, deck) { page = "settings" }
+                                0 -> Home(screen, store, deck) { nav("settings") }
                                 1 -> FeedScreen(screen, store, deck)
                                 2 -> Radio(screen, store, deck)
-                                3 -> Library(screen, store, deck) { page = it }
+                                3 -> Library(screen, store, deck, nav)
                                 else -> SearchScreen(screen, store, deck)
                             }
                         }
@@ -133,7 +134,7 @@ fun App() {
                                     listOf(Icons.Rounded.Home to "Главная", Icons.Rounded.GridView to "Новое",
                                         Icons.Rounded.Sensors to "Радио", Icons.Rounded.LibraryMusic to "Медиатека").forEachIndexed { i, (icon, name) ->
                                         val color = if (i == tab) accent else Color.White
-                                        Column(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).clickable { tab = i; page = null },
+                                        Column(Modifier.weight(1f).fillMaxHeight().clip(CircleShape).clickable { tab = i; stack = emptyList() },
                                             Arrangement.Center, Alignment.CenterHorizontally) {
                                             Icon(icon, null, tint = color)
                                             Label(name, 10, color, FontWeight.SemiBold)
@@ -142,12 +143,12 @@ fun App() {
                                 }
                             }
                             Spacer(Modifier.width(10.dp))
-                            GlassButton(Icons.Rounded.Search, 64.dp, "Поиск", tint = if (tab == 4) accent else Color.White) { tab = 4; page = null }
+                            GlassButton(Icons.Rounded.Search, 64.dp, "Поиск", tint = if (tab == 4) accent else Color.White) { tab = 4; stack = emptyList() }
                         }
                     }
                 }
 
-                BackHandler(page != null && !open) { page = if (page?.startsWith("pl:") == true) "playlists" else null }
+                BackHandler(page != null && !open) { back() }
                 BackHandler(open) { open = false }
                 AnimatedVisibility(open && deck.current != null,
                     enter = slideInVertically(spring(.86f, 260f)) { it }, exit = slideOutVertically(tween(280)) { it }) {

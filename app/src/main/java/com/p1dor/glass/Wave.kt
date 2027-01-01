@@ -15,7 +15,8 @@ private suspend fun scLink(t: Track): String? =
 
 /** «Моя волна»: берём несколько «зёрен» из вкуса и тянем похожие треки */
 suspend fun buildWave(store: Store, genre: String? = null, around: Track? = null, exclude: Set<String> = emptySet()): List<Track> {
-    val taste = store.likes + store.reposts + store.history.take(30) + store.localTracks.shuffled().take(20)
+    if (genre == null && around == null && !store.ready) return emptyList()
+    val taste = store.likes + store.reposts + store.history.take(30)
     var seeds = when {
         around != null -> listOf(around)
         genre != null -> safe { Sc.load(genre, Mode.SEARCH).tracks }.shuffled().take(3)
@@ -59,10 +60,11 @@ suspend fun buildFeed(store: Store): List<Post> {
     store.follows.shuffled().take(4).forEach { url ->
         safe { Sc.load(url, Mode.TRACKS).tracks }.take(3).forEach { posts += Post("Из твоих подписок", it) }
     }
-    val mine = store.likes + store.reposts + store.history.take(30) + store.localTracks.shuffled().take(20)
+    if (!store.ready) return posts.distinctBy { it.track.key }
+    val mine = store.likes + store.reposts + store.history.take(30)
     seedsFrom(store, mine, 5).forEach { seed ->
         val link = scLink(seed) ?: return@forEach
-        val why = if (seed.sc == null) "Есть у тебя на телефоне: ${seed.artist}" else "Потому что слушаешь ${seed.artist}"
+        val why = "Потому что слушаешь ${seed.artist}"
         safe { Sc.related(link) }.shuffled().take(7).forEach { posts += Post(why, it) }
     }
     if (store.nick.isNotBlank())

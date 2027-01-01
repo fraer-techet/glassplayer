@@ -51,19 +51,20 @@ fun MenuButton(modifier: Modifier = Modifier, icon: ImageVector = Icons.Rounded.
     }
 }
 
-fun trackEntries(t: Track, store: Store, deck: Deck, menu: MenuState, share: () -> Unit): List<Entry> = buildList {
+fun trackEntries(t: Track, store: Store, deck: Deck, menu: MenuState, nav: (String) -> Unit, share: () -> Unit): List<Entry> = buildList {
+    artistOf(t)?.let { url -> add(Entry(Icons.Rounded.AccountCircle, "Профиль артиста") { nav("artist:$url") }) }
     add(Entry(if (store.liked(t)) Icons.Rounded.Favorite else Icons.Rounded.FavoriteBorder,
         if (store.liked(t)) "Убрать из любимых" else "В любимые") { store.toggleLike(t) })
     add(Entry(Icons.Rounded.PlaylistAdd, "Добавить в плейлист…") {
         menu.open(menu.anchor, listOf(Entry(Icons.Rounded.Add, "Новый плейлист") { menu.newPlaylistFor = t }) +
             store.playlists.keys.map { name -> Entry(Icons.Rounded.QueueMusic, name) { store.addTo(name, t) } })
     })
-    add(Entry(Icons.Rounded.Sensors, "Волна по этому треку") { deck.startStation(t) })
+    add(Entry(Icons.Rounded.Sensors, if (store.ready) "Волна по этому треку" else "Волна: ещё ${store.left} треков") { deck.startStation(t) })
     add(Entry(Icons.Rounded.PlaylistPlay, "Играть следующим") { deck.playNext(t) })
     add(Entry(Icons.Rounded.Repeat, if (store.reposted(t)) "Убрать репост" else "Репост") { store.toggleRepost(t) })
     add(Entry(Icons.Rounded.Share, "Поделиться", action = share))
     t.artistUrl?.let { url ->
-        add(Entry(Icons.Rounded.PersonAdd, if (url in store.follows) "Отписаться" else "Подписаться на артиста") { store.toggleFollow(url) })
+        add(Entry(Icons.Rounded.PersonAdd, if (url in store.follows) "Отписаться" else "Подписаться на артиста") { store.toggleFollow(url, t.artist) })
     }
     add(Entry(Icons.Rounded.ThumbDown, "Не предлагать", true) {
         store.dislike(t); if (deck.current?.key == t.key) deck.next()
@@ -74,7 +75,8 @@ fun trackEntries(t: Track, store: Store, deck: Deck, menu: MenuState, share: () 
 fun TrackMenu(t: Track, store: Store, deck: Deck, modifier: Modifier = Modifier, glass: Boolean = false) {
     val menu = LocalMenu.current
     val ctx = LocalContext.current
-    MenuButton(modifier, glass = glass) { trackEntries(t, store, deck, menu) { share(ctx, t) } }
+    val nav = LocalNav.current
+    MenuButton(modifier, glass = glass) { trackEntries(t, store, deck, menu, nav) { share(ctx, t) } }
 }
 
 @Composable

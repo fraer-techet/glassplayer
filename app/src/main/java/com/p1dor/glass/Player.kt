@@ -1,10 +1,8 @@
 package com.p1dor.glass
 
 import android.content.ComponentName
-import android.content.ContentUris
 import android.content.Context
 import android.net.Uri
-import android.provider.MediaStore
 import androidx.compose.runtime.*
 import androidx.core.content.ContextCompat
 import androidx.media3.common.*
@@ -53,26 +51,9 @@ class PlayerService : MediaSessionService() {
 
 data class Track(
     val title: String, val artist: String, val art: String? = null,
-    val uri: Uri? = null, val sc: String? = null, val artistUrl: String? = null, val durationMs: Long = 0
+    val sc: String? = null, val artistUrl: String? = null, val durationMs: Long = 0
 ) {
-    val key: String get() = sc ?: uri.toString()
-}
-
-fun loadLocal(ctx: Context): List<Track> {
-    val out = mutableListOf<Track>()
-    val col = MediaStore.Audio.Media.EXTERNAL_CONTENT_URI
-    val proj = arrayOf("_id", "title", "artist", "album_id", "duration")
-    ctx.contentResolver.query(col, proj, "is_music != 0", null, "date_added DESC")?.use { c ->
-        while (c.moveToNext()) {
-            val art = ContentUris.withAppendedId(Uri.parse("content://media/external/audio/albumart"), c.getLong(3))
-            out += Track(
-                c.getString(1) ?: "Без названия",
-                c.getString(2)?.takeIf { it != "<unknown>" } ?: "Неизвестный артист",
-                art.toString(), ContentUris.withAppendedId(col, c.getLong(0)), durationMs = c.getLong(4)
-            )
-        }
-    }
-    return out
+    val key: String get() = sc ?: "$artist $title"
 }
 
 /** Один пульт на всё: файлы, SoundCloud и бесконечная волна */
@@ -142,8 +123,9 @@ class Deck(ctx: Context, private val store: Store) {
     }
 
     private suspend fun resolve(i: Int, t: Track): MediaItem {
-        val (uri, hls) = if (t.sc != null) Sc.stream(t.sc).let { Uri.parse(it.first) to it.second }
-            else t.uri!! to false
+        val found = Sc.stream(t.sc ?: error("Это не трек SoundCloud"))
+        val uri = Uri.parse(found.first)
+        val hls = found.second
         return MediaItem.Builder()
             .setMediaId(i.toString()).setUri(uri)
             .setMimeType(if (hls) MimeTypes.APPLICATION_M3U8 else null)
@@ -165,7 +147,7 @@ class Deck(ctx: Context, private val store: Store) {
                 val item = resolve(i, t)
                 c.setMediaItem(item)
                 c.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
-                c.setPlaybackSpeed(store.speed)
+                applySpeed()
                 c.prepare(); c.play()
                 loading = null
                 playing = true
@@ -185,7 +167,7 @@ class Deck(ctx: Context, private val store: Store) {
     private fun extendWave() {
         // волна подгружается заранее, обычный список продолжается похожими, когда дошёл до конца
         val edge = if (wave) queue.size - 3 else queue.lastIndex
-        if (repeatOne || extend?.isActive == true || index < edge) return
+        if ((!wave && !store.ready) || repeatOne || extend?.isActive == true || index < edge) return
         val seed = current ?: return
         extend = scope.launch {
             val more = buildWave(store, around = seed, exclude = queue.map { it.key }.toSet())
@@ -253,9 +235,13 @@ class Deck(ctx: Context, private val store: Store) {
         repeatOne = !repeatOne
         player?.repeatMode = if (repeatOne) Player.REPEAT_MODE_ONE else Player.REPEAT_MODE_OFF
     }
-    fun applySpeed() { player?.setPlaybackSpeed(store.speed) }
+    fun applySpeed() {
+        // в режимах вместе со скоростью меняется тон, как в настоящем slowed и nightcore
+        player?.setPlaybackParameters(PlaybackParameters(store.rate, soundModes[store.sound].second))
+    }
     /** Волна от конкретного трека: сначала он, потом похожие */
     fun startStation(t: Track) {
+        if (!store.ready) { status = "Волна откроется после ${store.left} треков"; return }
         if (current?.key != t.key) play(listOf(t), 0, true)
         else {
             wave = true

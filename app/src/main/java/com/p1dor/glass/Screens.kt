@@ -37,8 +37,9 @@ class Screen {
     var query by mutableStateOf("")
     var results by mutableStateOf(Feed(emptyList()))
     var searchStatus by mutableStateOf("")
-    var mode by mutableStateOf(Mode.SEARCH)
-    var local by mutableStateOf<List<Track>>(emptyList())
+    var people by mutableStateOf<List<Person>>(emptyList())
+    var artistSearch by mutableStateOf(false)
+    var feedReady = false
     var profile by mutableStateOf(Feed(emptyList()))
     var profileStatus by mutableStateOf("")
     var job: Job? = null
@@ -66,10 +67,11 @@ fun TrackRow(t: Track, store: Store, deck: Deck, onClick: () -> Unit) {
     val active = deck.current?.key == t.key
     val menu = LocalMenu.current
     val ctx = LocalContext.current
+    val nav = LocalNav.current
     Column {
         Row(Modifier.fillMaxWidth().clip(RoundedCornerShape(12.dp))
             .combinedClickable(onClick = onClick, onLongClick = {
-                menu.open(androidx.compose.ui.geometry.Offset(600f, 700f), trackEntries(t, store, deck, menu) { share(ctx, t) })
+                menu.open(androidx.compose.ui.geometry.Offset(600f, 700f), trackEntries(t, store, deck, menu, nav) { share(ctx, t) })
             }).padding(vertical = 7.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.size(50.dp).clip(RoundedCornerShape(7.dp)), Alignment.Center) {
                 Art(t.art, Modifier.fillMaxSize())
@@ -135,28 +137,30 @@ fun Home(s: Screen, store: Store, deck: Deck, settings: () -> Unit) {
         item { PageTitle("Главная") { GlassButton(Icons.Rounded.Person, 40.dp, "Настройки", tint = LocalAccent.current, onClick = settings) } }
         item {
             WaveHero(deck.wave && deck.playing, s.waveLoading,
-                if (deck.wave) deck.current?.let { "${it.artist}: ${it.title}" } else null
+                if (deck.wave) deck.current?.let { "${it.artist}: ${it.title}" } else null, store.learned.size
             ) { if (deck.wave) deck.toggle() else startWave(s, store, deck, scope, null) }
         }
-        item { Section("Лучшее для тебя") }
-        item {
-            LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                if (store.likes.isNotEmpty()) item { PickCard("Собрано для тебя", "Микс из любимого", store.likes.first().art) { deck.play(store.likes.shuffled(), 0) } }
-                items(store.history.distinctBy { it.artist }.take(5)) { t ->
-                    PickCard("Потому что слушаешь", "Похожее на ${t.artist}", t.art) { deck.startStation(t) }
+        if (store.ready) {
+            item { Section("Лучшее для тебя") }
+            item {
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (store.likes.isNotEmpty()) item { PickCard("Собрано для тебя", "Микс из любимого", store.likes.first().art) { deck.play(store.likes.shuffled(), 0) } }
+                    items(store.history.distinctBy { it.artist }.take(5)) { t ->
+                        PickCard("Потому что слушаешь", "Похожее на ${t.artist}", t.art) { deck.startStation(t) }
+                    }
                 }
-                if (store.likes.isEmpty() && store.history.isEmpty()) item {
-                    PickCard("Начни отсюда", "Включи волну и отмечай, что нравится", null) { startWave(s, store, deck, scope, null) }
+            }
+        } else {
+            item { Section("С чего начать") }
+            items(stations.chunked(2)) { pair ->
+                Row(Modifier.padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
+                    pair.forEach { (name, q, color) -> Tile(name, color, Modifier.weight(1f)) { startWave(s, store, deck, scope, q) } }
                 }
             }
         }
         if (store.history.isNotEmpty()) {
             item { Section("Недавно прослушанные") }
             item { Shelf(store.history.take(20), store, deck) }
-        }
-        if (s.local.isNotEmpty()) {
-            item { Section("Недавно добавленные на телефон") }
-            item { Shelf(s.local.take(20), store, deck) }
         }
     }
 }
@@ -183,7 +187,7 @@ fun Radio(s: Screen, store: Store, deck: Deck) {
         item { PageTitle("Радио") }
         item {
             WaveHero(deck.wave && deck.playing, s.waveLoading,
-                if (deck.wave) deck.current?.let { "${it.artist}: ${it.title}" } else null
+                if (deck.wave) deck.current?.let { "${it.artist}: ${it.title}" } else null, store.learned.size
             ) { if (deck.wave) deck.toggle() else startWave(s, store, deck, scope, null) }
         }
         item { Box(Modifier.padding(top = 14.dp)) { Segmented(characters, store.character) { store.character = it; store.save() } } }
@@ -202,14 +206,20 @@ fun FeedScreen(s: Screen, store: Store, deck: Deck) {
     fun load() {
         if (s.feedLoading) return
         s.feedLoading = true
-        scope.launch { try { s.feed = buildFeed(store) } finally { s.feedLoading = false } }
+        scope.launch { try { val ready = store.ready; s.feed = buildFeed(store); s.feedReady = ready } finally { s.feedLoading = false } }
     }
-    LaunchedEffect(Unit) { if (s.feed.isEmpty()) load() }
+    LaunchedEffect(store.ready) { if (s.feed.isEmpty() || s.feedReady != store.ready) load() }
     val tracks = s.feed.map { it.track }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
         item { PageTitle("Новое") { GlassButton(Icons.Rounded.Refresh, 40.dp, "Обновить") { load() } } }
         if (s.feedLoading) item { LinearProgressIndicator(Modifier.fillMaxWidth(), LocalAccentColor(), Color.White.copy(.15f)) }
-        if (!s.feedLoading && s.feed.isEmpty()) item { Text("Не загрузилось. Проверь интернет и нажми обновить.", color = Dim) }
+        if (!store.ready) item {
+            Column(Modifier.fillMaxWidth().padding(bottom = 18.dp).frost(24.dp).padding(20.dp)) {
+                Label("Рекомендации пока учатся", 20, weight = FontWeight.Bold)
+                Text("Дослушай ещё ${store.left} треков из поиска или станций. Подписки на артистов появятся здесь сразу.", color = Dim)
+            }
+        }
+        if (store.ready && !s.feedLoading && s.feed.isEmpty()) item { Text("Не загрузилось. Проверь интернет и нажми обновить.", color = Dim) }
         itemsIndexed(s.feed.take(6)) { i, post ->
             val t = post.track
             Column(Modifier.fillMaxWidth().padding(bottom = 22.dp)) {
@@ -248,33 +258,42 @@ private fun Field(value: String, hint: String, change: (String) -> Unit, go: () 
 @Composable
 fun SearchScreen(s: Screen, store: Store, deck: Deck) {
     val scope = rememberCoroutineScope()
+    val nav = LocalNav.current
     fun run(more: Boolean = false) {
         if (s.query.isBlank()) return
         val next = if (more) s.results.more ?: return else null
         s.job?.cancel()
-        if (!more) s.results = Feed(emptyList())
+        if (!more) { s.results = Feed(emptyList()); s.people = emptyList() }
         s.searchStatus = "Загружаю…"
         s.job = scope.launch {
             try {
-                val page = next?.invoke() ?: Sc.load(s.query, s.mode)
-                s.results = Feed(s.results.tracks + page.tracks, page.more)
-                s.searchStatus = if (s.results.tracks.isEmpty()) "Ничего не нашлось" else ""
+                if (s.artistSearch) {
+                    s.people = Sc.people(s.query)
+                    s.searchStatus = if (s.people.isEmpty()) "Никого не нашлось" else ""
+                } else {
+                    val page = next?.invoke() ?: Sc.load(s.query, Mode.SEARCH)
+                    s.results = Feed(s.results.tracks + page.tracks, page.more)
+                    s.searchStatus = if (s.results.tracks.isEmpty()) "Ничего не нашлось" else ""
+                }
             } catch (e: CancellationException) { throw e }
             catch (e: Exception) { s.searchStatus = "Не загрузилось: ${e.message}" }
         }
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
         item { PageTitle("Поиск") }
-        item { Field(s.query, "Артисты, треки, ссылки", { s.query = it; if (it.isEmpty()) s.results = Feed(emptyList()) }) { run() } }
-        item { Box(Modifier.padding(vertical = 12.dp)) { Segmented(listOf("Треки", "Профиль по нику"), if (s.mode == Mode.SEARCH) 0 else 1) { s.mode = if (it == 0) Mode.SEARCH else Mode.TRACKS; run() } } }
+        item { Field(s.query, "Артисты, треки, ссылки", { s.query = it; if (it.isEmpty()) { s.results = Feed(emptyList()); s.people = emptyList() } }) { run() } }
+        item { Box(Modifier.padding(vertical = 12.dp)) { Segmented(listOf("Треки", "Артисты"), if (s.artistSearch) 1 else 0) { s.artistSearch = it == 1; run() } } }
         if (s.searchStatus.isNotEmpty()) item { Text(s.searchStatus, color = Dim, modifier = Modifier.padding(8.dp)) }
-        if (s.results.tracks.isEmpty()) items(stations.chunked(2)) { pair ->
+        if (s.results.tracks.isEmpty() && s.people.isEmpty()) items(stations.chunked(2)) { pair ->
             Row(Modifier.padding(bottom = 12.dp), Arrangement.spacedBy(12.dp)) {
-                pair.forEach { (name, q, color) -> Tile(name, color, Modifier.weight(1f)) { s.query = q; s.mode = Mode.SEARCH; run() } }
+                pair.forEach { (name, q, color) -> Tile(name, color, Modifier.weight(1f)) { s.query = q; s.artistSearch = false; run() } }
             }
         }
-        itemsIndexed(s.results.tracks) { i, t -> TrackRow(t, store, deck) { deck.play(s.results.tracks, i) } }
-        if (s.results.more != null) item { More { run(true) } }
+        if (s.artistSearch) items(s.people) { p -> PersonRow(p.name, "${count(p.followers)} подписчиков", p.avatar) { nav("artist:" + p.url) } }
+        else {
+            itemsIndexed(s.results.tracks) { i, t -> TrackRow(t, store, deck) { deck.play(s.results.tracks, i) } }
+            if (s.results.more != null) item { More { run(true) } }
+        }
     }
 }
 
@@ -305,10 +324,10 @@ fun Library(s: Screen, store: Store, deck: Deck, open: (String) -> Unit) {
         item { NavRow(Icons.Rounded.Star, "Любимые") { open("likes") } }
         item { NavRow(Icons.Rounded.Cloud, "SoundCloud") { open("sc") } }
         item { NavRow(Icons.Rounded.Repeat, "Репосты") { open("reposts") } }
-        item { NavRow(Icons.Rounded.PhoneAndroid, "На телефоне") { open("local") } }
+        item { NavRow(Icons.Rounded.People, "Артисты") { open("artists") } }
         item { NavRow(Icons.Rounded.History, "История") { open("history") } }
         item { NavRow(Icons.Rounded.BarChart, "Итоги") { open("stats") } }
-        val recent = (store.likes.take(10) + s.local.take(10)).distinctBy { it.key }
+        val recent = store.likes.take(20)
         if (recent.isNotEmpty()) item { Section("Недавно добавленные") }
         items(recent.chunked(2)) { pair ->
             Row(Modifier.padding(bottom = 16.dp), Arrangement.spacedBy(14.dp)) {
@@ -351,12 +370,12 @@ fun Collection(page: String, s: Screen, store: Store, deck: Deck, back: () -> Un
     LaunchedEffect(page) { if (page == "sc" && s.profile.tracks.isEmpty()) loadProfile() }
     val playlist = if (page.startsWith("pl:")) page.removePrefix("pl:") else null
     val title = playlist ?: when (page) {
-        "likes" -> "Любимые"; "sc" -> "SoundCloud"; "reposts" -> "Репосты"; "local" -> "На телефоне"
+        "likes" -> "Любимые"; "sc" -> "SoundCloud"; "reposts" -> "Репосты"; "artists" -> "Артисты"
         "history" -> "История"; "stats" -> "Итоги"; else -> "Плейлисты"
     }
     val list = if (playlist != null) store.playlists[playlist].orEmpty() else when (page) {
         "likes" -> store.likes; "sc" -> s.profile.tracks; "reposts" -> store.reposts
-        "local" -> s.local; "history" -> store.history; else -> emptyList()
+        "history" -> store.history; else -> emptyList()
     }
     LazyColumn(Modifier.fillMaxSize(), contentPadding = pad) {
         item {
@@ -367,6 +386,13 @@ fun Collection(page: String, s: Screen, store: Store, deck: Deck, back: () -> Un
             }
         }
         if (page == "stats") item { Stats(store) }
+        if (page == "artists") {
+            if (store.follows.isEmpty()) item { Text("Подпишись на артиста в его профиле.", color = Dim) }
+            items(store.follows.toList()) { url ->
+                val info = store.artists[url]
+                PersonRow(info?.first ?: url.substringAfterLast('/'), "Открыть профиль", info?.second?.ifEmpty { null }) { open("artist:$url") }
+            }
+        }
         if (page == "playlists") {
             if (store.playlists.isEmpty()) item { Text("Нажми ⋯ у любого трека и выбери «Добавить в плейлист».", color = Dim) }
             items(store.playlists.keys.toList()) { name -> NavRow(Icons.Rounded.QueueMusic, name) { open("pl:$name") } }
@@ -382,7 +408,7 @@ fun Collection(page: String, s: Screen, store: Store, deck: Deck, back: () -> Un
                     }
                 }
             }
-        } else if (page != "stats" && page != "playlists") item {
+        } else if (page != "stats" && page != "playlists" && page != "artists") item {
             Text(if (page == "sc") s.profileStatus else "Пока пусто", color = Dim, textAlign = TextAlign.Center,
                 modifier = Modifier.fillMaxWidth().padding(32.dp))
         }
@@ -392,7 +418,8 @@ fun Collection(page: String, s: Screen, store: Store, deck: Deck, back: () -> Un
 }
 
 @Composable
-private fun WaveHero(active: Boolean, loading: Boolean, now: String?, click: () -> Unit) {
+private fun WaveHero(active: Boolean, loading: Boolean, now: String?, learned: Int, click: () -> Unit) {
+    val locked = learned < LEARN && !active && now == null
     val time = LocalTime.current
     val energy by animateFloatAsState(if (active) 1f else .42f, tween(900), label = "energy")
     val accent = LocalAccent.current
@@ -420,11 +447,14 @@ private fun WaveHero(active: Boolean, loading: Boolean, now: String?, click: () 
         Row(Modifier.align(Alignment.BottomStart).fillMaxWidth().padding(14.dp), verticalAlignment = Alignment.CenterVertically) {
             Column(Modifier.weight(1f)) {
                 Label("Моя волна", 24, weight = FontWeight.Bold)
-                Label(now ?: "Подстраивается под твой вкус", 13, Color.White.copy(.7f))
+                Label(now ?: if (locked) "Учусь: дослушай ещё ${LEARN - learned} треков" else "Подстраивается под твой вкус", 13, Color.White.copy(.7f))
+                if (locked) Box(Modifier.padding(top = 8.dp, end = 16.dp).fillMaxWidth().height(5.dp).clip(CircleShape).background(Color.White.copy(.22f))) {
+                    Box(Modifier.fillMaxWidth(learned / LEARN.toFloat()).fillMaxHeight().background(Color.White))
+                }
             }
             Box(Modifier.size(56.dp).liquidGlass(28.dp, .5f), Alignment.Center) {
                 if (loading) CircularProgressIndicator(Modifier.size(26.dp), Color.White)
-                else Icon(if (active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Моя волна", Modifier.size(34.dp), Color.White)
+                else Icon(if (locked) Icons.Rounded.Lock else if (active) Icons.Rounded.Pause else Icons.Rounded.PlayArrow, "Моя волна", Modifier.size(34.dp), Color.White)
             }
         }
     }
@@ -498,6 +528,7 @@ fun Settings(s: Screen, store: Store, deck: Deck, back: () -> Unit) {
                     Toggle("Цветные обложки", store.colorArt) { store.colorArt = it; store.save() }
                     Toggle("Живой фон", store.animate) { store.animate = it; store.save() }
                     Toggle("Биты в плеере", store.beat) { store.beat = it; store.save() }
+                    Setting("Задержка битов: ${store.beatDelay.toInt()} мс", store.beatDelay, 0f..500f, { store.beatDelay = it; Beat.delayMs = it.toLong() }) { store.save() }
                 }
             }
         }
